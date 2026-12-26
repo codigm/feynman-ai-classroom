@@ -112,9 +112,9 @@ export function HandRaiseHUD({
                 type="button"
                 title={opt.title}
                 onClick={() => onChangePacingMode(opt.value)}
-                className={`rounded-[var(--radius-sm)] border px-2 py-0.5 text-[10px] font-medium transition ${
+                className={`rounded-[var(--radius-sm)] border px-2 py-0.5 text-[10px] font-semibold transition ${
                   pacingMode === opt.value
-                    ? "border-blue-500/60 bg-blue-600/25 text-blue-200"
+                    ? "border-blue-400 bg-blue-600 text-white shadow-sm"
                     : "border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >

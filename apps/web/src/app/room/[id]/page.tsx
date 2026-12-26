@@ -184,7 +184,7 @@ export default function ClassroomRoomPage() {
       setListeningRemainingSec(0);
       return;
     }
-    const windowSec = session.initial_listening_seconds ?? 300;
+    const windowSec = session.initial_listening_seconds ?? 60;
     if (windowSec <= 0) {
       setListeningRemainingSec(0);
       return;

@@ -107,7 +107,20 @@ async def classroom_websocket(websocket: WebSocket, session_id: str) -> None:
 
             async with factory() as db:
                 if event_type == "set_pacing_mode":
-                    await bus.set_pacing_mode(room, str(payload.get("pacing_mode") or "quiet"))
+                    updated_mode = await bus.set_pacing_mode(
+                        room, str(payload.get("pacing_mode") or "quiet")
+                    )
+                    if room.connections.get(user.user_id) is not websocket:
+                        await websocket.send_json(
+                            {
+                                "seq_id": 0,
+                                "session_id": session_id,
+                                "actor_type": "system",
+                                "actor_id": "session_bus",
+                                "event_type": "pacing_updated",
+                                "payload": {"pacing_mode": updated_mode},
+                            }
+                        )
                 elif event_type == "evaluate_classroom":
                     await bus.evaluate_room_agents(
                         db=db,

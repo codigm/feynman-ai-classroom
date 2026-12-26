@@ -424,6 +424,16 @@ export function useSessionSocket(
         if (eventType === "evaluate_classroom") {
           setCheckingClass(true);
           setClassCheckNote(null);
+        } else if (eventType === "set_pacing_mode") {
+          const mode = payload.pacing_mode;
+          if (
+            mode === "quiet" ||
+            mode === "balanced" ||
+            mode === "active" ||
+            mode === "manual"
+          ) {
+            setPacingMode(mode);
+          }
         }
         ws.send(JSON.stringify({ event_type: eventType, payload }));
         return true;

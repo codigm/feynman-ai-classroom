@@ -53,8 +53,8 @@ class Settings(BaseSettings):
     livekit_api_key: str = ""
     livekit_api_secret: str = ""
     stt_confidence_threshold: float = 0.85
-    # Delay automatic AI student questions for the first N seconds of a class (default: 5 min)
-    initial_listening_seconds: int = 300
+    # Delay automatic AI student questions for the first N seconds of a class (default: 1 min)
+    initial_listening_seconds: int = 60
 
     # Sentry SRE & Webhook Verification (Phase 6)
     sentry_dsn: str = ""

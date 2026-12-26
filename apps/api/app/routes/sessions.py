@@ -42,7 +42,7 @@ class SessionResponse(BaseModel):
     invite_code: str
     replay_audio_url: str | None = None
     started_at: str | None = None
-    initial_listening_seconds: int = 300
+    initial_listening_seconds: int = 60
 
 
 def _to_response(session: Session) -> SessionResponse:
