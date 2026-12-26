@@ -47,6 +47,8 @@ class ClassroomAgentState(TypedDict):
     idle_personas: list[str]
     recent_questions: list[str]
     canvas_image_b64: NotRequired[str | None]
+    manual_check: NotRequired[bool]
+    max_select: NotRequired[int]
     selected_personas: list[str]
     decisions: dict[str, PersonaCognitiveDecision]
     approved_raises: list[dict[str, Any]]
@@ -83,7 +85,7 @@ def _score_persona_relevance(persona_id: str, state: ClassroomAgentState) -> flo
 
 
 def gatekeeper_node(state: ClassroomAgentState) -> dict[str, Any]:
-    """Stage 1: Select at most 2 IDLE personas matching current classroom signals."""
+    """Stage 1: Select IDLE personas matching classroom signals with pacing guardrails."""
     if not state["recent_transcript"].strip() and not _has_visual_canvas(state):
         return {"selected_personas": []}
 
@@ -91,12 +93,18 @@ def gatekeeper_node(state: ClassroomAgentState) -> dict[str, Any]:
     if not eligible:
         return {"selected_personas": []}
 
+    is_manual = state.get("manual_check", True)
+    threshold = 0.5 if is_manual else 0.75
+    max_select = max(1, state.get("max_select", 2 if is_manual else 1))
+
     ranked = sorted(
         eligible,
         key=lambda pid: (-_score_persona_relevance(pid, state), PERSONAS[pid].priority),
     )
-    selected = [pid for pid in ranked if _score_persona_relevance(pid, state) >= 0.5][:2]
-    if not selected and len(state["recent_transcript"].split()) >= 6:
+    selected = [pid for pid in ranked if _score_persona_relevance(pid, state) >= threshold][
+        :max_select
+    ]
+    if is_manual and not selected and len(state["recent_transcript"].split()) >= 6:
         selected = ranked[:1]
     return {"selected_personas": selected}
 

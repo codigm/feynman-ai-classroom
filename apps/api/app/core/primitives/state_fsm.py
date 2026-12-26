@@ -47,6 +47,10 @@ class PersonaLifecycleFSM:
             self._state = PersonaState.IDLE
         return self._state
 
+    def set_cooldown_seconds(self, seconds: float) -> None:
+        """Dynamically adjust future cooldown duration for pacing modes."""
+        self._cooldown_seconds = max(0.0, seconds)
+
     def transition(self, target: PersonaState) -> PersonaState:
         """Move to target state or raise ValueError on illegal transition."""
         current = self.state

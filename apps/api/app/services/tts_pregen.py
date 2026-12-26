@@ -1,5 +1,7 @@
 """Persona speech profile and bounded LRU pre-synthesis cache for instant hand playback."""
 
+import asyncio
+import shutil
 from collections import OrderedDict
 from dataclasses import dataclass
 
@@ -65,3 +67,51 @@ def build_tts_cue(persona_id: str, text: str) -> dict[str, object]:
         "voice_hint": profile.voice_hint,
         "cache_key": TTSAudioCache.key_for(persona_id, text),
     }
+
+
+_ESPEAK_PERSONA_ARGS: dict[str, tuple[str, str, str]] = {
+    "priya": ("en-us+f3", "168", "58"),
+    "marcus": ("en-us+m2", "162", "42"),
+    "jamie": ("en-gb+f2", "158", "62"),
+    "ash": ("en-us+m3", "170", "38"),
+    "sam": ("en-gb", "152", "48"),
+}
+
+_TTS_WAV_CACHE = TTSAudioCache(max_items=64)
+
+
+async def synthesize_tts_wav(persona_id: str, text: str) -> bytes | None:
+    """Synthesize persona speech to WAV bytes via local espeak-ng, cached in LRU memory."""
+    cleaned = " ".join(text.strip().split())[:600]
+    if not cleaned:
+        return None
+
+    cache_key = TTSAudioCache.key_for(persona_id, cleaned)
+    cached = _TTS_WAV_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+    if not espeak_bin:
+        return None
+
+    voice, speed, pitch = _ESPEAK_PERSONA_ARGS.get(persona_id, ("en-us", "160", "50"))
+    proc = await asyncio.create_subprocess_exec(
+        espeak_bin,
+        "-v",
+        voice,
+        "-s",
+        speed,
+        "-p",
+        pitch,
+        "--stdout",
+        "--",
+        cleaned,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    stdout, _ = await proc.communicate()
+    if proc.returncode != 0 or not stdout:
+        return None
+    _TTS_WAV_CACHE.put(persona_id, cleaned, stdout)
+    return stdout

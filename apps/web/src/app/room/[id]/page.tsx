@@ -8,7 +8,9 @@ import {
   BookOpen,
   CheckCircle2,
   FileCheck2,
+  FileText,
   Network,
+  PenTool,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -21,6 +23,7 @@ import { HandRaiseHUD } from "@/components/classroom/HandRaiseHUD";
 import { PresenterBatonBar } from "@/components/classroom/PresenterBatonBar";
 import { PreFlightChecklistModal } from "@/components/context/PreFlightChecklistModal";
 import { ApprovalGateModal } from "@/components/gates/ApprovalGateModal";
+import { ObsidianNotesPad } from "@/components/notes/ObsidianNotesPad";
 import { SpeechVerificationTicker } from "@/components/voice/SpeechVerificationTicker";
 import { VoiceControlsBar } from "@/components/voice/VoiceControlsBar";
 import { useSessionSocket } from "@/hooks/useSessionSocket";
@@ -58,6 +61,10 @@ export default function ClassroomRoomPage() {
   const [autoCheckBoard, setAutoCheckBoard] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [listeningRemainingSec, setListeningRemainingSec] = useState(0);
+  const [stageView, setStageView] = useState<"whiteboard" | "notes">(
+    "whiteboard",
+  );
   const autoBoardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshContext = useCallback(
@@ -113,6 +120,7 @@ export default function ClassroomRoomPage() {
     latestTtsCue,
     activeQuestion,
     contextVersion,
+    pacingMode,
     events,
     sendEvent,
   } = useSessionSocket(sessionId, identity, session?.status === "active");
@@ -163,12 +171,38 @@ export default function ClassroomRoomPage() {
     voiceError,
     toggleMic,
     stopVoice,
+    primeTts,
   } = useVoiceClassroom({
     sessionId,
     identity,
     ttsCue: latestTtsCue,
     onTranscriptChunk: handleTranscriptChunk,
   });
+
+  useEffect(() => {
+    if (!session?.started_at || session.status === "completed") {
+      setListeningRemainingSec(0);
+      return;
+    }
+    const windowSec = session.initial_listening_seconds ?? 300;
+    if (windowSec <= 0) {
+      setListeningRemainingSec(0);
+      return;
+    }
+    const startedMs = new Date(session.started_at).getTime();
+    if (!Number.isFinite(startedMs)) {
+      setListeningRemainingSec(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const elapsedSec = (Date.now() - startedMs) / 1000;
+      const remaining = Math.max(0, Math.ceil(windowSec - elapsedSec));
+      setListeningRemainingSec(remaining);
+    };
+    updateRemaining();
+    const timer = setInterval(updateRemaining, 1000);
+    return () => clearInterval(timer);
+  }, [session?.started_at, session?.initial_listening_seconds, session?.status]);
 
   useEffect(() => {
     if (isCompleted) {
@@ -197,20 +231,21 @@ export default function ClassroomRoomPage() {
         clearTimeout(autoBoardTimerRef.current);
         autoBoardTimerRef.current = null;
       }
-      if (autoCheckBoard && shapes.length > 0) {
+      if (autoCheckBoard && shapes.length > 0 && listeningRemainingSec === 0) {
         autoBoardTimerRef.current = setTimeout(() => {
           sendEvent("evaluate_classroom", {});
         }, 1800);
       }
     },
-    [autoCheckBoard, sendEvent],
+    [autoCheckBoard, listeningRemainingSec, sendEvent],
   );
 
   const handleGrantFloor = useCallback(
     (actorId: string) => {
+      primeTts();
       sendEvent("grant_floor", { target_actor_id: actorId });
     },
-    [sendEvent],
+    [primeTts, sendEvent],
   );
 
   const handleMarkAnswered = useCallback(
@@ -372,6 +407,40 @@ export default function ClassroomRoomPage() {
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-space-4 p-space-4 lg:grid-cols-12">
         <div className="flex min-h-0 flex-col gap-space-2 lg:col-span-8">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setStageView("whiteboard")}
+                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1 text-xs font-medium transition ${
+                  stageView === "whiteboard"
+                    ? "bg-blue-600/25 text-blue-200"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <PenTool className="h-3.5 w-3.5" />
+                Whiteboard
+              </button>
+              <button
+                type="button"
+                onClick={() => setStageView("notes")}
+                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1 text-xs font-medium transition ${
+                  stageView === "notes"
+                    ? "bg-violet-600/25 text-violet-200"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Obsidian Notes
+              </button>
+            </div>
+            <span className="hidden text-[11px] text-[var(--text-muted)] sm:inline">
+              {stageView === "notes"
+                ? "Teach with Markdown · [[Links]] · Auto-saved"
+                : "Sketch live · Drag PDF/MD to ground AI"}
+            </span>
+          </div>
+
           <div
             className="relative min-h-[360px] flex-1 lg:min-h-0"
             onDragOver={(e) => {
@@ -396,11 +465,20 @@ export default function ClassroomRoomPage() {
               }
             }}
           >
-            <ClassroomCanvas
-              isPresenter={isPresenter}
-              remoteSnapshot={latestSnapshot}
-              onSyncSnapshot={handleSyncSnapshot}
-            />
+            <div className={stageView === "whiteboard" ? "h-full" : "hidden"}>
+              <ClassroomCanvas
+                isPresenter={isPresenter}
+                remoteSnapshot={latestSnapshot}
+                onSyncSnapshot={handleSyncSnapshot}
+              />
+            </div>
+            <div className={stageView === "notes" ? "h-full" : "hidden"}>
+              <ObsidianNotesPad
+                sessionId={sessionId}
+                sessionTitle={session?.title}
+                onSendToClass={(text) => handleTranscriptChunk(text, 1.0)}
+              />
+            </div>
             {dragActive ? (
               <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[var(--radius-lg)] border-2 border-dashed border-blue-400 bg-blue-950/70 text-sm font-semibold text-blue-100">
                 Drop PDF or Markdown note to ground AI students live
@@ -496,6 +574,14 @@ export default function ClassroomRoomPage() {
             checkingClass={checkingClass}
             classCheckNote={classCheckNote}
             autoCheckBoard={autoCheckBoard}
+            listeningRemainingSec={listeningRemainingSec}
+            pacingMode={pacingMode}
+            onChangePacingMode={(mode) => {
+              setActionError(null);
+              if (!sendEvent("set_pacing_mode", { pacing_mode: mode })) {
+                setActionError("Room socket disconnected — try again in a second.");
+              }
+            }}
             onToggleAutoCheck={() => setAutoCheckBoard((v) => !v)}
             onGrantFloor={handleGrantFloor}
             onMarkAnswered={handleMarkAnswered}

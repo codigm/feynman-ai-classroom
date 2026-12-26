@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +14,7 @@ from app.db.session import get_db_session
 from app.services.livekit_tokens import LiveKitTokenResult, mint_room_token
 from app.services.session_bus import SessionBusManager
 from app.services.stt_verifier import verify_transcript_segment
+from app.services.tts_pregen import synthesize_tts_wav
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["voice"])
 
@@ -33,6 +34,11 @@ class VerifyTranscriptRequest(BaseModel):
     raw_text: str = ""
     words: list[dict[str, Any]] = Field(default_factory=list)
     default_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+class SpeakTtsRequest(BaseModel):
+    persona_id: str = Field(default="priya", max_length=32)
+    text: str = Field(min_length=1, max_length=600)
 
 
 @router.post("/{session_id}/livekit-token", response_model=LiveKitTokenResult)
@@ -155,3 +161,24 @@ async def transcribe_voice_chunk(
         "text": text or "",
         "available": text is not None,
     }
+
+
+@router.post("/{session_id}/voice/speak")
+async def speak_persona_tts(
+    session_id: str,
+    body: SpeakTtsRequest,
+    user: CurrentUser = Depends(get_current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> Response:
+    """Synthesize AI student speech server-side (bypasses broken Linux browser TTS)."""
+    session = await repository.get_session_for_access(db, session_id, user)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    wav_bytes = await synthesize_tts_wav(body.persona_id, body.text)
+    if wav_bytes is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server TTS backend unavailable (install espeak-ng).",
+        )
+    return Response(content=wav_bytes, media_type="audio/wav")

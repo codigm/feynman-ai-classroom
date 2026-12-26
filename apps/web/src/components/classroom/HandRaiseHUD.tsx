@@ -1,8 +1,8 @@
 "use client";
 
-import { Check, CheckCircle2, Hand, Loader2, Sparkles } from "lucide-react";
+import { Check, CheckCircle2, Clock, Hand, Loader2, Sparkles } from "lucide-react";
 import type { ActiveQuestion } from "@/hooks/useSessionSocket";
-import type { RaisedHandItem } from "@/lib/contracts";
+import type { PacingMode, RaisedHandItem } from "@/lib/contracts";
 
 interface HandRaiseHUDProps {
   raisedHands: RaisedHandItem[];
@@ -11,10 +11,27 @@ interface HandRaiseHUDProps {
   checkingClass?: boolean;
   classCheckNote?: string | null;
   autoCheckBoard?: boolean;
+  listeningRemainingSec?: number;
+  pacingMode?: PacingMode;
+  onChangePacingMode?: (mode: PacingMode) => void;
   onToggleAutoCheck?: () => void;
   onGrantFloor: (actorId: string) => void;
   onMarkAnswered: (actorId: string) => void;
   onAskClass: () => void;
+}
+
+const PACING_OPTIONS: Array<{ value: PacingMode; label: string; title: string }> = [
+  { value: "quiet", label: "Quiet", title: "90s gap · 2m cooldown · max 2 hands" },
+  { value: "balanced", label: "Balanced", title: "45s gap · 90s cooldown · max 2 hands" },
+  { value: "active", label: "Active", title: "15s gap · 45s cooldown · max 3 hands" },
+  { value: "manual", label: "Manual", title: "Only ask when you click Check Class" },
+];
+
+function formatCountdown(seconds: number): string {
+  const clamped = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 export function HandRaiseHUD({
@@ -24,6 +41,9 @@ export function HandRaiseHUD({
   checkingClass = false,
   classCheckNote = null,
   autoCheckBoard = false,
+  listeningRemainingSec = 0,
+  pacingMode = "quiet",
+  onChangePacingMode,
   onToggleAutoCheck,
   onGrantFloor,
   onMarkAnswered,
@@ -79,6 +99,44 @@ export function HandRaiseHUD({
           </button>
         </div>
       </div>
+
+      {onChangePacingMode ? (
+        <div className="mt-space-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-space-2">
+          <span className="text-[10px] font-medium text-[var(--text-muted)]">
+            AI Pacing:
+          </span>
+          <div className="flex flex-wrap items-center gap-1">
+            {PACING_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                title={opt.title}
+                onClick={() => onChangePacingMode(opt.value)}
+                className={`rounded-[var(--radius-sm)] border px-2 py-0.5 text-[10px] font-medium transition ${
+                  pacingMode === opt.value
+                    ? "border-blue-500/60 bg-blue-600/25 text-blue-200"
+                    : "border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {listeningRemainingSec > 0 ? (
+        <div className="mt-space-2 flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-indigo-500/35 bg-indigo-500/10 px-2 py-1 text-[11px] text-indigo-200">
+          <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
+          <span>
+            Listening mode ·{" "}
+            <strong className="font-mono">
+              {formatCountdown(listeningRemainingSec)}
+            </strong>{" "}
+            before AI asks automatically (or click Check Class anytime).
+          </span>
+        </div>
+      ) : null}
 
       {activeQuestion ? (
         <div className="mt-space-2 rounded-[var(--radius-md)] border border-blue-500/40 bg-blue-500/10 p-space-2">

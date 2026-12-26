@@ -87,6 +87,7 @@ async def classroom_websocket(websocket: WebSocket, session_id: str) -> None:
                     "hand_lower",
                     "transcript_correction",
                     "evaluate_classroom",
+                    "set_pacing_mode",
                 )
                 and not is_moderator
             ):
@@ -105,7 +106,9 @@ async def classroom_websocket(websocket: WebSocket, session_id: str) -> None:
                 continue
 
             async with factory() as db:
-                if event_type == "evaluate_classroom":
+                if event_type == "set_pacing_mode":
+                    await bus.set_pacing_mode(room, str(payload.get("pacing_mode") or "quiet"))
+                elif event_type == "evaluate_classroom":
                     await bus.evaluate_room_agents(
                         db=db,
                         room=room,

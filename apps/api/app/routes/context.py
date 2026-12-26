@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -15,8 +16,14 @@ from app.db.models import Document, DocumentChunk, Session
 from app.db.session import get_db_session
 from app.services.doc_ingest import IngestionResult, ingest_document_for_session
 from app.services.session_bus import SessionBusManager
+from app.services.url_ingest import fetch_and_extract_webpage
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["context"])
+
+
+class UrlContextRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    title: str = Field(default="", max_length=200)
 
 
 class RawNoteUploadRequest(BaseModel):
@@ -299,4 +306,52 @@ async def drop_mid_session_note(
         "chunks_added": result.chunks_added,
         "chunks_reused": result.chunks_reused,
         "detected_concepts": list(result.detected_concepts),
+    }
+
+
+@router.post("/{session_id}/context/url")
+async def ingest_context_url(
+    session_id: str,
+    body: UrlContextRequest,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db_session),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    """Fetch a public web link safely (SSRF-guarded), extract text, and ingest into RAG."""
+    session = await repository.get_session_for_access(db, session_id, user)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    ensure_session_active(session)
+
+    try:
+        page_title, extracted_text = await fetch_and_extract_webpage(body.url)
+    except (ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    doc_title = body.title.strip() or page_title
+    result = await ingest_document_for_session(
+        db,
+        settings,
+        workspace_id=session.workspace_id,
+        session_id=session.id,
+        title=doc_title,
+        filename="webpage.md",
+        raw_bytes=extracted_text.encode("utf-8"),
+    )
+    bus: SessionBusManager = request.app.state.session_bus
+    await _apply_ingestion_to_room(db, session, bus, result)
+    state = await _build_context_state(db, session, settings)
+    return {
+        **state,
+        "ingestion": {
+            "document_id": result.document_id,
+            "title": result.title,
+            "total_chunks": result.total_chunks,
+            "chunks_added": result.chunks_added,
+            "chunks_reused": result.chunks_reused,
+        },
     }

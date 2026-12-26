@@ -6,11 +6,13 @@ import {
   CheckCircle2,
   FileText,
   HelpCircle,
+  Link2,
   Plus,
   Upload,
   X,
 } from "lucide-react";
 import {
+  addContextUrl,
   dropMidSessionNote,
   submitPreflightChecklist,
   uploadContextDocument,
@@ -42,6 +44,7 @@ export function PreFlightChecklistModal({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [noteTitle, setNoteTitle] = useState("");
   const [noteText, setNoteText] = useState("");
+  const [contextUrl, setContextUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -131,6 +134,30 @@ export function PreFlightChecklistModal({
     } catch (err) {
       setStatusMessage(
         err instanceof Error ? err.message : "Failed to save checklist.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = contextUrl.trim();
+    if (!clean || busy) return;
+    setBusy(true);
+    setStatusMessage(null);
+    try {
+      const next = await addContextUrl(identity, sessionId, clean);
+      onUpdated(next);
+      setContextUrl("");
+      if (next.ingestion) {
+        setStatusMessage(
+          `Fetched "${next.ingestion.title}": ${next.ingestion.chunks_added} new chunk(s), ${next.ingestion.chunks_reused} reused.`,
+        );
+      }
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error ? err.message : "Failed to fetch web link.",
       );
     } finally {
       setBusy(false);
@@ -236,10 +263,33 @@ export function PreFlightChecklistModal({
               </ul>
             ) : (
               <p className="text-xs text-[var(--text-muted)]">
-                Upload lecture PDFs/Markdown notes or drag a file straight onto
-                the whiteboard.
+                Upload lecture PDFs/Markdown notes, paste a web link below, or
+                drag a file straight onto the whiteboard.
               </p>
             )}
+
+            <form
+              onSubmit={(e) => void handleAddUrl(e)}
+              className="mt-space-3 flex gap-2 border-t border-[var(--border-subtle)] pt-space-3"
+            >
+              <div className="relative flex-1">
+                <Link2 className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <input
+                  type="url"
+                  value={contextUrl}
+                  onChange={(e) => setContextUrl(e.target.value)}
+                  placeholder="Paste a web link (https://docs..., article, wiki)..."
+                  className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !contextUrl.trim()}
+                className="shrink-0 rounded-[var(--radius-sm)] bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              >
+                {busy ? "Fetching..." : "Add Link"}
+              </button>
+            </form>
           </section>
 
           <section className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-space-4">

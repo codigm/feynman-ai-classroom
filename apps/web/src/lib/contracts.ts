@@ -11,6 +11,8 @@ export type PersonaState =
   | "cooldown"
   | "disabled";
 
+export type PacingMode = "quiet" | "balanced" | "active" | "manual";
+
 export interface PersonaProfile {
   id: PersonaId;
   name: string;
@@ -81,6 +83,8 @@ export interface SessionDto {
   is_public: boolean;
   invite_code: string;
   replay_audio_url?: string | null;
+  started_at?: string | null;
+  initial_listening_seconds?: number;
 }
 
 export interface RaisedHandItem {

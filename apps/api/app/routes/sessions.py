@@ -41,9 +41,14 @@ class SessionResponse(BaseModel):
     is_public: bool
     invite_code: str
     replay_audio_url: str | None = None
+    started_at: str | None = None
+    initial_listening_seconds: int = 300
 
 
 def _to_response(session: Session) -> SessionResponse:
+    from app.core.config import get_settings
+
+    settings = get_settings()
     return SessionResponse(
         id=session.id,
         workspace_id=session.workspace_id,
@@ -56,6 +61,8 @@ def _to_response(session: Session) -> SessionResponse:
         is_public=session.is_public,
         invite_code=session.invite_code,
         replay_audio_url=session.replay_audio_url,
+        started_at=session.started_at.isoformat() if session.started_at else None,
+        initial_listening_seconds=settings.initial_listening_seconds,
     )
 
 

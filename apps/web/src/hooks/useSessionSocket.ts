@@ -5,6 +5,7 @@ import { getAuthToken, getWsBaseUrl } from "@/lib/api";
 import type {
   ClassroomEvent,
   DevIdentity,
+  PacingMode,
   ParticipantPresence,
   PersonaId,
   PersonaState,
@@ -53,6 +54,7 @@ interface UseSessionSocketResult {
   latestTtsCue: TtsCue | null;
   activeQuestion: ActiveQuestion | null;
   contextVersion: number;
+  pacingMode: PacingMode;
   events: ClassroomEvent[];
   sendEvent: (eventType: string, payload: Record<string, unknown>) => boolean;
 }
@@ -94,6 +96,7 @@ export function useSessionSocket(
     null,
   );
   const [contextVersion, setContextVersion] = useState<number>(0);
+  const [pacingMode, setPacingMode] = useState<PacingMode>("quiet");
   const [events, setEvents] = useState<ClassroomEvent[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -166,6 +169,16 @@ export function useSessionSocket(
           | undefined;
         if (Array.isArray(batonReqs)) setPendingBatonRequests(batonReqs);
 
+        const mode = ev.payload.pacing_mode;
+        if (
+          mode === "quiet" ||
+          mode === "balanced" ||
+          mode === "active" ||
+          mode === "manual"
+        ) {
+          setPacingMode(mode);
+        }
+
         const missed = ev.payload.missed_events as ClassroomEvent[] | undefined;
         if (Array.isArray(missed)) missed.forEach(applyEvent);
         return;
@@ -184,6 +197,19 @@ export function useSessionSocket(
           | string[]
           | undefined;
         if (Array.isArray(batonReqs)) setPendingBatonRequests(batonReqs);
+        return;
+      }
+
+      if (ev.event_type === "pacing_updated") {
+        const mode = ev.payload.pacing_mode;
+        if (
+          mode === "quiet" ||
+          mode === "balanced" ||
+          mode === "active" ||
+          mode === "manual"
+        ) {
+          setPacingMode(mode);
+        }
         return;
       }
 
@@ -427,6 +453,7 @@ export function useSessionSocket(
     latestTtsCue,
     activeQuestion,
     contextVersion,
+    pacingMode,
     events,
     sendEvent,
   };

@@ -326,6 +326,28 @@ export function dropMidSessionNote(
   });
 }
 
+export function addContextUrl(
+  identity: DevIdentity,
+  sessionId: string,
+  url: string,
+  title?: string,
+): Promise<
+  ContextStateDto & {
+    ingestion?: {
+      document_id: string;
+      title: string;
+      total_chunks: number;
+      chunks_added: number;
+      chunks_reused: number;
+    };
+  }
+> {
+  return apiFetch(`/api/v1/sessions/${sessionId}/context/url`, identity, {
+    method: "POST",
+    body: JSON.stringify({ url, ...(title?.trim() ? { title: title.trim() } : {}) }),
+  });
+}
+
 export function prepareGateMutation(
   identity: DevIdentity,
   body: {
@@ -474,6 +496,25 @@ export async function fetchReplayAudioBlob(
   );
   if (!res.ok) {
     throw new Error(`Audio ${res.status}: ${await res.text()}`);
+  }
+  return res.blob();
+}
+
+export async function synthesizeSpeechAudio(
+  identity: DevIdentity,
+  sessionId: string,
+  personaId: string,
+  text: string,
+): Promise<Blob> {
+  const res = await fetchBackend(`/api/v1/sessions/${sessionId}/voice/speak`, {
+    method: "POST",
+    headers: await buildAuthHeaders(identity, {
+      "Content-Type": "application/json",
+    }),
+    body: JSON.stringify({ persona_id: personaId, text }),
+  });
+  if (!res.ok) {
+    throw new Error(`TTS ${res.status}`);
   }
   return res.blob();
 }

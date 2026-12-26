@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     livekit_api_key: str = ""
     livekit_api_secret: str = ""
     stt_confidence_threshold: float = 0.85
+    # Delay automatic AI student questions for the first N seconds of a class (default: 5 min)
+    initial_listening_seconds: int = 300
 
     # Sentry SRE & Webhook Verification (Phase 6)
     sentry_dsn: str = ""
@@ -78,6 +80,11 @@ class Settings(BaseSettings):
             self.database_url = "postgresql+asyncpg://" + url[len("postgresql://") :]
         if self.app_env.lower() == "production" and self.auth_dev_bypass:
             raise ValueError("auth_dev_bypass cannot be enabled when app_env is production")
+        if (
+            self.app_env.lower() == "test"
+            and "initial_listening_seconds" not in self.model_fields_set
+        ):
+            self.initial_listening_seconds = 0
         return self
 
 

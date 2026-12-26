@@ -1,9 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Room, RoomEvent } from "livekit-client";
+import {
+  ConnectionState,
+  LogLevel,
+  Room,
+  RoomEvent,
+  setLogLevel,
+  Track,
+} from "livekit-client";
 import {
   getLiveKitToken,
+  synthesizeSpeechAudio,
   transcribeVoiceChunk,
   uploadReplayAudio,
 } from "@/lib/api";
@@ -83,96 +91,129 @@ export function useVoiceClassroom({
   const speechActiveSinceRef = useRef<number | null>(null);
   const sawSpeechInWindowRef = useRef(false);
   const sttBusyRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const connectingRef = useRef(false);
+  const connectGenRef = useRef(0);
+  const lkTrackRef = useRef<MediaStreamTrack | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsBlobUrlRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
 
   const identityRef = useRef(identity);
   identityRef.current = identity;
   const onTranscriptRef = useRef(onTranscriptChunk);
   onTranscriptRef.current = onTranscriptChunk;
 
-  const stopVoice = useCallback(async () => {
-    micActiveRef.current = false;
-    setMicActive(false);
-    setAudioLevel(0);
-    setInterimText("");
-
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (sttLoopTimerRef.current !== null) {
-      clearInterval(sttLoopTimerRef.current);
-      sttLoopTimerRef.current = null;
-    }
+  const disconnectRoomSafely = useCallback(async (room: Room) => {
+    setLogLevel(LogLevel.silent);
     try {
-      recognitionRef.current?.stop();
+      if (room.state !== ConnectionState.Disconnected) {
+        await room.disconnect(true);
+      }
     } catch {
-      // Ignore already stopped recognizer
+      // Ignore browser-initiated DataChannel abort during intentional teardown
+    } finally {
+      setLogLevel(LogLevel.warn);
+      lkTrackRef.current?.stop();
+      lkTrackRef.current = null;
     }
-    recognitionRef.current = null;
+  }, []);
 
-    const sttRec = sttRecorderRef.current;
-    sttRecorderRef.current = null;
-    if (sttRec && sttRec.state !== "inactive") {
+  const stopVoice = useCallback(async () => {
+    connectGenRef.current += 1;
+    connectingRef.current = false;
+    if (stoppingRef.current) return;
+    stoppingRef.current = true;
+    try {
+      micActiveRef.current = false;
+      setMicActive(false);
+      setAudioLevel(0);
+      setInterimText("");
+
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (sttLoopTimerRef.current !== null) {
+        clearInterval(sttLoopTimerRef.current);
+        sttLoopTimerRef.current = null;
+      }
       try {
-        sttRec.stop();
+        recognitionRef.current?.stop();
       } catch {
-        // Ignore stopped fallback recorder
+        // Ignore already stopped recognizer
       }
-    }
+      recognitionRef.current = null;
 
-    const recorder = mediaRecorderRef.current;
-    mediaRecorderRef.current = null;
-    if (recorder && recorder.state !== "inactive") {
-      await new Promise<void>((resolve) => {
-        recorder.addEventListener("stop", () => resolve(), { once: true });
+      const sttRec = sttRecorderRef.current;
+      sttRecorderRef.current = null;
+      if (sttRec && sttRec.state !== "inactive") {
         try {
-          recorder.stop();
+          sttRec.stop();
         } catch {
-          resolve();
+          // Ignore stopped fallback recorder
         }
-      });
-    }
-
-    const chunks = audioChunksRef.current;
-    audioChunksRef.current = [];
-    if (chunks.length > 0) {
-      const mimeType = chunks[0]?.type || "audio/webm";
-      const blob = new Blob(chunks, { type: mimeType });
-      if (blob.size > 0) {
-        await uploadReplayAudio(identityRef.current, sessionId, blob).catch(
-          () => undefined,
-        );
       }
-    }
 
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    sttStreamRef.current?.getTracks().forEach((t) => t.stop());
-    sttStreamRef.current = null;
+      const recorder = mediaRecorderRef.current;
+      mediaRecorderRef.current = null;
+      if (recorder && recorder.state !== "inactive") {
+        await new Promise<void>((resolve) => {
+          recorder.addEventListener("stop", () => resolve(), { once: true });
+          try {
+            recorder.stop();
+          } catch {
+            resolve();
+          }
+        });
+      }
 
-    attachedAudioElsRef.current.forEach((el) => {
-      el.pause();
-      el.remove();
-    });
-    attachedAudioElsRef.current = [];
+      const chunks = audioChunksRef.current;
+      audioChunksRef.current = [];
+      if (chunks.length > 0) {
+        const mimeType = chunks[0]?.type || "audio/webm";
+        const blob = new Blob(chunks, { type: mimeType });
+        if (blob.size > 0) {
+          await uploadReplayAudio(identityRef.current, sessionId, blob).catch(
+            () => undefined,
+          );
+        }
+      }
 
-    if (audioCtxRef.current) {
-      await audioCtxRef.current.close().catch(() => undefined);
-      audioCtxRef.current = null;
-    }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      sttStreamRef.current?.getTracks().forEach((t) => t.stop());
+      sttStreamRef.current = null;
 
-    if (roomRef.current) {
-      await roomRef.current.disconnect().catch(() => undefined);
+      attachedAudioElsRef.current.forEach((el) => {
+        el.pause();
+        el.remove();
+      });
+      attachedAudioElsRef.current = [];
+
+      if (audioCtxRef.current) {
+        await audioCtxRef.current.close().catch(() => undefined);
+        audioCtxRef.current = null;
+      }
+
+      const activeRoom = roomRef.current;
       roomRef.current = null;
+      if (activeRoom) {
+        await disconnectRoomSafely(activeRoom);
+      }
+    } finally {
+      stoppingRef.current = false;
     }
-  }, [sessionId]);
+  }, [disconnectRoomSafely, sessionId]);
 
   const toggleMic = useCallback(async () => {
-    if (micActiveRef.current) {
+    if (micActiveRef.current || connectingRef.current) {
       await stopVoice();
       return;
     }
 
+    const gen = ++connectGenRef.current;
+    connectingRef.current = true;
     setVoiceError(null);
     browserSttWorkingRef.current = false;
     geminiSttEnabledRef.current = false;
@@ -182,45 +223,14 @@ export function useVoiceClassroom({
     setSttSource("browser");
 
     try {
-      const tokenInfo = await getLiveKitToken(identityRef.current, sessionId);
-      setVoiceMode(tokenInfo.mode);
-
-      if (
-        tokenInfo.mode === "livekit" &&
-        tokenInfo.livekit_url &&
-        tokenInfo.token
-      ) {
-        const room = new Room();
-        room.on(RoomEvent.TrackSubscribed, (track) => {
-          if (track.kind === "audio") {
-            const el = track.attach();
-            el.autoplay = true;
-            el.style.display = "none";
-            document.body.appendChild(el);
-            attachedAudioElsRef.current.push(el);
-          }
-        });
-        room.on(RoomEvent.TrackUnsubscribed, (track) => {
-          if (track.kind === "audio") {
-            track.detach().forEach((el) => {
-              el.remove();
-              attachedAudioElsRef.current = attachedAudioElsRef.current.filter(
-                (item) => item !== el,
-              );
-            });
-          }
-        });
-        await room.connect(tokenInfo.livekit_url, tokenInfo.token);
-        if (tokenInfo.can_publish) {
-          await room.localParticipant.setMicrophoneEnabled(true);
-        }
-        roomRef.current = room;
-      }
-
       if (navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: true,
         });
+        if (!mountedRef.current || connectGenRef.current !== gen) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         streamRef.current = stream;
         if (typeof stream.clone === "function") {
           sttStreamRef.current = stream.clone();
@@ -278,6 +288,85 @@ export function useVoiceClassroom({
         micActiveRef.current = true;
         setMicActive(true);
       }
+
+      // Start LiveKit non-fatally using a single cloned mic track so local STT
+      // never blocks or breaks if WebRTC signaling/publish hits a timeout.
+      try {
+        const tokenInfo = await getLiveKitToken(identityRef.current, sessionId);
+        if (!mountedRef.current || connectGenRef.current !== gen) return;
+        setVoiceMode(tokenInfo.mode);
+
+        if (
+          tokenInfo.mode === "livekit" &&
+          tokenInfo.livekit_url &&
+          tokenInfo.token
+        ) {
+          const room = new Room({
+            adaptiveStream: true,
+            dynacast: true,
+          });
+          roomRef.current = room;
+          room.on(RoomEvent.Disconnected, () => {
+            if (roomRef.current === room) {
+              roomRef.current = null;
+            }
+          });
+          room.on(RoomEvent.TrackSubscribed, (track) => {
+            if (track.kind === "audio") {
+              const el = track.attach();
+              el.autoplay = true;
+              el.style.display = "none";
+              document.body.appendChild(el);
+              attachedAudioElsRef.current.push(el);
+            }
+          });
+          room.on(RoomEvent.TrackUnsubscribed, (track) => {
+            if (track.kind === "audio") {
+              track.detach().forEach((el) => {
+                el.remove();
+                attachedAudioElsRef.current = attachedAudioElsRef.current.filter(
+                  (item) => item !== el,
+                );
+              });
+            }
+          });
+
+          await room.connect(tokenInfo.livekit_url, tokenInfo.token, {
+            autoSubscribe: true,
+          });
+
+          if (!mountedRef.current || connectGenRef.current !== gen) {
+            if (roomRef.current === room) roomRef.current = null;
+            await disconnectRoomSafely(room);
+            return;
+          }
+
+          if (tokenInfo.can_publish) {
+            const baseTrack = streamRef.current?.getAudioTracks()[0];
+            if (baseTrack && room.state === ConnectionState.Connected) {
+              const lkTrack = baseTrack.clone();
+              lkTrackRef.current = lkTrack;
+              await room.localParticipant.publishTrack(lkTrack, {
+                source: Track.Source.Microphone,
+              });
+            }
+          }
+        }
+      } catch (lkErr) {
+        const staleRoom = roomRef.current;
+        roomRef.current = null;
+        if (staleRoom) {
+          await disconnectRoomSafely(staleRoom);
+        }
+        if (mountedRef.current && connectGenRef.current === gen) {
+          setVoiceMode("browser_fallback");
+          setVoiceError(
+            `LiveKit voice room unavailable (${lkErr instanceof Error ? lkErr.message : "timeout"}) — continuing with local mic & AI STT.`,
+          );
+        }
+      }
+
+      if (!mountedRef.current || connectGenRef.current !== gen) return;
 
       const win = window as unknown as {
         SpeechRecognition?: SpeechCtor;
@@ -405,24 +494,115 @@ export function useVoiceClassroom({
       setVoiceError(
         err instanceof Error ? err.message : "Microphone access failed",
       );
+    } finally {
+      if (connectGenRef.current === gen) {
+        connectingRef.current = false;
+      }
     }
-  }, [sessionId, stopVoice]);
+  }, [disconnectRoomSafely, sessionId, stopVoice]);
+
+  const stopTtsAudio = useCallback(() => {
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.src = "";
+      ttsAudioRef.current = null;
+    }
+    if (ttsBlobUrlRef.current) {
+      URL.revokeObjectURL(ttsBlobUrlRef.current);
+      ttsBlobUrlRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore synthesis cancel errors
+      }
+    }
+  }, []);
+
+  const primeTts = useCallback(() => {
+    if (typeof window === "undefined") return;
+    stopTtsAudio();
+    setVoiceError(null);
+  }, [stopTtsAudio]);
 
   useEffect(() => {
     if (!ttsEnabled || !ttsCue || typeof window === "undefined") return;
-    if (!("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.resume();
-    const utterance = new SpeechSynthesisUtterance(ttsCue.text);
-    utterance.pitch = ttsCue.pitch;
-    utterance.rate = ttsCue.rate;
-    utterance.lang = ttsCue.voice_hint;
-    window.speechSynthesis.speak(utterance);
-  }, [ttsCue, ttsEnabled]);
+
+    let cancelled = false;
+    stopTtsAudio();
+    setVoiceError(null);
+
+    const playBrowserFallback = () => {
+      if (!("speechSynthesis" in window)) return;
+      const synth = window.speechSynthesis;
+      synth.resume();
+      const utterance = new SpeechSynthesisUtterance(ttsCue.text);
+      utterance.lang = ttsCue.voice_hint || "en-US";
+      utterance.pitch = ttsCue.pitch;
+      utterance.rate = ttsCue.rate;
+      utterance.onerror = (ev) => {
+        if (ev.error !== "interrupted" && ev.error !== "canceled") {
+          setVoiceError(
+            `AI voice playback failed (${ev.error}). Check OS sound/TTS voices.`,
+          );
+        }
+      };
+      synth.speak(utterance);
+    };
+
+    void (async () => {
+      try {
+        const blob = await synthesizeSpeechAudio(
+          identityRef.current,
+          sessionId,
+          ttsCue.persona_id,
+          ttsCue.text,
+        );
+        if (cancelled) return;
+        const url = URL.createObjectURL(blob);
+        ttsBlobUrlRef.current = url;
+        const audio = new Audio(url);
+        audio.volume = 1;
+        ttsAudioRef.current = audio;
+        audio.onended = () => {
+          if (ttsAudioRef.current === audio) {
+            stopTtsAudio();
+          }
+        };
+        audio.onerror = () => {
+          if (!cancelled) {
+            stopTtsAudio();
+            setVoiceError("Audio playback blocked or failed in browser.");
+          }
+        };
+        await audio.play();
+      } catch {
+        if (!cancelled) {
+          playBrowserFallback();
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      stopTtsAudio();
+    };
+  }, [sessionId, stopTtsAudio, ttsCue, ttsEnabled]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      void stopVoice();
+      mountedRef.current = false;
+      connectGenRef.current += 1;
+      if (
+        micActiveRef.current ||
+        connectingRef.current ||
+        roomRef.current ||
+        streamRef.current
+      ) {
+        void stopVoice();
+      }
     };
   }, [stopVoice]);
 
@@ -437,5 +617,6 @@ export function useVoiceClassroom({
     voiceError,
     toggleMic,
     stopVoice,
+    primeTts,
   };
 }

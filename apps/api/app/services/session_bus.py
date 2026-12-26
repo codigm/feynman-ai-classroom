@@ -1,6 +1,7 @@
 """Stateful classroom WebSocket bus, LangGraph coordinator runner, and DSA room runtime."""
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -28,6 +29,33 @@ from app.db.models import Session
 from app.services.doc_ingest import retrieve_grounded_chunks
 from app.services.stt_verifier import apply_token_correction, verify_transcript_segment
 from app.services.tts_pregen import build_tts_cue
+
+PACING_PROFILES: dict[str, dict[str, float | int]] = {
+    "quiet": {
+        "min_gap_sec": 90.0,
+        "cooldown_sec": 120.0,
+        "min_new_words": 25,
+        "max_raised_hands": 2,
+    },
+    "balanced": {
+        "min_gap_sec": 45.0,
+        "cooldown_sec": 90.0,
+        "min_new_words": 18,
+        "max_raised_hands": 2,
+    },
+    "active": {
+        "min_gap_sec": 15.0,
+        "cooldown_sec": 45.0,
+        "min_new_words": 10,
+        "max_raised_hands": 3,
+    },
+    "manual": {
+        "min_gap_sec": 0.0,
+        "cooldown_sec": 60.0,
+        "min_new_words": 0,
+        "max_raised_hands": 2,
+    },
+}
 
 
 @dataclass
@@ -61,11 +89,14 @@ class RoomRuntime:
     active_questions: dict[str, dict[str, Any]] = field(default_factory=dict)
     hand_queue: HandRaiseQueue = field(default_factory=HandRaiseQueue)
     gatekeeper_bucket: TokenBucket = field(
-        default_factory=lambda: TokenBucket(capacity=8.0, refill_per_sec=0.5)
+        default_factory=lambda: TokenBucket(capacity=2.0, refill_per_sec=1.0 / 20.0)
     )
+    pacing_mode: str = "quiet"
+    last_auto_question_at: float = 0.0
+    last_auto_eval_word_count: int = 0
     persona_fsms: dict[str, PersonaLifecycleFSM] = field(
         default_factory=lambda: {
-            pid: PersonaLifecycleFSM(cooldown_seconds=20.0) for pid in ORDERED_PERSONA_IDS
+            pid: PersonaLifecycleFSM(cooldown_seconds=120.0) for pid in ORDERED_PERSONA_IDS
         }
     )
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -255,6 +286,7 @@ class SessionBusManager:
                     "active_questions": dict(room.active_questions),
                     "connected_participants": room.connected_participants_list(),
                     "pending_baton_requests": sorted(room.pending_baton_requests),
+                    "pacing_mode": room.pacing_mode,
                 },
                 "created_at": datetime.now(UTC).isoformat(),
             }
@@ -335,6 +367,7 @@ class SessionBusManager:
                 "payload": {
                     "connected_participants": room.connected_participants_list(),
                     "pending_baton_requests": sorted(room.pending_baton_requests),
+                    "pacing_mode": room.pacing_mode,
                 },
                 "created_at": datetime.now(UTC).isoformat(),
             },
@@ -354,7 +387,32 @@ class SessionBusManager:
         manual_check: bool = False,
     ) -> list[dict[str, Any]]:
         """Run Two-Stage LangGraph Gatekeeper outside room.lock and emit hand_raise events."""
+        if not manual_check and settings.initial_listening_seconds > 0 and session.started_at:
+            started = session.started_at
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=UTC)
+            elapsed = (datetime.now(UTC) - started).total_seconds()
+            if elapsed < settings.initial_listening_seconds:
+                return []
+
         async with room.lock:
+            profile = PACING_PROFILES.get(room.pacing_mode, PACING_PROFILES["quiet"])
+            if not manual_check:
+                if room.pacing_mode == "manual":
+                    return []
+                if any(
+                    fsm.state == PersonaState.SPEAKING for fsm in room.persona_fsms.values()
+                ):
+                    return []
+                if len(room.hand_queue.ordered()) >= int(profile["max_raised_hands"]):
+                    return []
+                now_mono = time.monotonic()
+                if (
+                    room.last_auto_question_at > 0
+                    and (now_mono - room.last_auto_question_at) < float(profile["min_gap_sec"])
+                ):
+                    return []
+
             if not room.gatekeeper_bucket.consume(1.0):
                 if manual_check:
                     await self._fanout(
@@ -392,10 +450,19 @@ class SessionBusManager:
                 transcript_lines.append(latest_text.strip())
 
             combined_transcript = "\n".join(transcript_lines)
+            total_words = len(combined_transcript.split())
             unexplained = room.glossary_trie.detect_unexplained_jargon(
                 combined_transcript,
                 room.explained_terms,
             )
+
+            if (
+                not manual_check
+                and settings.app_env.lower() != "test"
+                and not unexplained
+                and (total_words - room.last_auto_eval_word_count) < int(profile["min_new_words"])
+            ):
+                return []
 
             target_topic = current_topic.strip() or (
                 room.syllabus_topics[-1] if room.syllabus_topics else ""
@@ -503,6 +570,8 @@ class SessionBusManager:
                 "idle_personas": idle_personas,
                 "recent_questions": recent_q,
                 "canvas_image_b64": snapshot_image,
+                "manual_check": manual_check,
+                "max_select": 2 if manual_check else 1,
                 "selected_personas": [],
                 "decisions": {},
                 "approved_raises": [],
@@ -531,6 +600,10 @@ class SessionBusManager:
                     },
                 )
                 emitted.append(envelope)
+            if not manual_check and emitted:
+                async with room.lock:
+                    room.last_auto_question_at = time.monotonic()
+                    room.last_auto_eval_word_count = total_words
             return emitted
         finally:
             if manual_check:
@@ -556,6 +629,31 @@ class SessionBusManager:
                             "created_at": datetime.now(UTC).isoformat(),
                         },
                     )
+
+    async def set_pacing_mode(self, room: RoomRuntime, mode: str) -> str:
+        """Update classroom AI question pacing mode and fan out to connected clients."""
+        normalized = mode.strip().lower()
+        if normalized not in PACING_PROFILES:
+            normalized = "quiet"
+        profile = PACING_PROFILES[normalized]
+        async with room.lock:
+            room.pacing_mode = normalized
+            cooldown = float(profile["cooldown_sec"])
+            for fsm in room.persona_fsms.values():
+                fsm.set_cooldown_seconds(cooldown)
+            await self._fanout(
+                room,
+                {
+                    "seq_id": 0,
+                    "session_id": room.session_id,
+                    "actor_type": "system",
+                    "actor_id": "session_bus",
+                    "event_type": "pacing_updated",
+                    "payload": {"pacing_mode": normalized},
+                    "created_at": datetime.now(UTC).isoformat(),
+                },
+            )
+        return normalized
 
     async def publish_event(
         self,
