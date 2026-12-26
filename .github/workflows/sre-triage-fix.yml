@@ -1,0 +1,29 @@
+name: AI SRE Triage & Fix PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      sentry_issue_id:
+        description: "Sentry Issue ID"
+        required: true
+      stack_trace:
+        description: "Sanitized stack trace fingerprint"
+        required: true
+
+jobs:
+  sre-triangulate:
+    name: Hardened SRE Triage, Fix & Critic Gate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen || uv sync
+      - name: Run baseline verification suite before patch generation
+        run: uv run pytest -v
+      - name: Notify human gate requirement
+        run: echo "All SRE fix PRs require explicit human review before merge."

@@ -1,0 +1,55 @@
+[project]
+name = "feynman-api"
+version = "0.1.0"
+description = "Feynman AI Classroom FastAPI backend and LangGraph orchestration engine"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "alembic>=1.14.0",
+    "aiosqlite>=0.20.0",
+    "asyncpg>=0.30.0",
+    "pgvector>=0.3.6",
+    "pyjwt>=2.9.0",
+    "cryptography>=44.0.0",
+    "httpx>=0.27.2",
+    "langgraph>=0.3.0",
+    "google-genai>=1.0.0",
+    "mcp>=1.2.0",
+    "pypdf>=5.0.0",
+    "python-multipart>=0.0.12",
+    "feynman-mcp-docs",
+    "sentry-sdk[fastapi]>=3.1.0",
+]
+
+[tool.uv.sources]
+feynman-mcp-docs = { path = "../../packages/mcp-docs", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.7.0",
+    "mypy>=1.13.0",
+    "websockets>=13.1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true

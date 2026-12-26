@@ -1,0 +1,22 @@
+name: Agentic PR Review
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  agentic-review:
+    name: Agentic Security & Architecture PR Reviewer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Agentic PR Policy & Architecture Check
+        run: python .github/scripts/agentic_pr_review.py

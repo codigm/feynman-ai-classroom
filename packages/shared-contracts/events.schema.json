@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FeynmanClassroomEvent",
+  "type": "object",
+  "required": ["seq_id", "session_id", "actor_type", "actor_id", "event_type", "payload", "created_at"],
+  "properties": {
+    "seq_id": { "type": "integer", "minimum": 1 },
+    "session_id": { "type": "string", "format": "uuid" },
+    "actor_type": { "type": "string", "enum": ["teacher", "peer_student", "ai_student", "system"] },
+    "actor_id": { "type": "string" },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "canvas_delta",
+        "canvas_snapshot",
+        "transcript_chunk",
+        "hand_raise",
+        "hand_lower",
+        "grant_floor",
+        "ai_utterance",
+        "baton_transfer",
+        "approval_required",
+        "state_sync"
+      ]
+    },
+    "payload": { "type": "object" },
+    "created_at": { "type": "string", "format": "date-time" }
+  }
+}

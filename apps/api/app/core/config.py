@@ -1,0 +1,87 @@
+"""Centralized application settings and AI model registry."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_CONFIG_PATH = Path(__file__).resolve()
+_API_ENV_FILE = _CONFIG_PATH.parents[2] / ".env"
+_ROOT_ENV_FILE = _CONFIG_PATH.parents[4] / ".env"
+
+DEV_CORS_ORIGIN_REGEX = (
+    r"^https?://(localhost|127\.0\.0\.1|"
+    r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+    r"192\.168\.\d{1,3}\.\d{1,3}|"
+    r"172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?$"
+)
+
+
+class Settings(BaseSettings):
+    """Runtime settings loaded from environment variables or .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=(str(_ROOT_ENV_FILE), str(_API_ENV_FILE), ".env"),
+        extra="ignore",
+    )
+
+    app_env: str = "development"
+    auth_dev_bypass: bool = True
+
+    database_url: str = "sqlite+aiosqlite:///./feynman_dev.db"
+
+    # Centralized AI model & embedding registry (never hardcode model strings in business logic)
+    gemini_api_key: str = ""
+    llm_fast_model: str = "gemini-3.5-flash-lite"
+    llm_eval_model: str = "gemini-3.1-flash-lite"
+    llm_fallback_models: list[str] = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
+    ]
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 768
+
+    # Clerk authentication & RBAC
+    clerk_jwks_url: str = ""
+    clerk_issuer: str = ""
+
+    # LiveKit WebRTC & STT Verification (Phase 2)
+    livekit_url: str = ""
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
+    stt_confidence_threshold: float = 0.85
+
+    # Sentry SRE & Webhook Verification (Phase 6)
+    sentry_dsn: str = ""
+    sentry_webhook_secret: str = ""
+
+    cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    cors_origin_regex: str | None = None
+
+    def effective_cors_origin_regex(self) -> str | None:
+        """Return configured regex or permit local/LAN dev origins outside production."""
+        if self.cors_origin_regex:
+            return self.cors_origin_regex
+        if self.app_env.lower() != "production":
+            return DEV_CORS_ORIGIN_REGEX
+        return None
+
+    @model_validator(mode="after")
+    def _validate_runtime_settings(self) -> "Settings":
+        url = self.database_url.strip()
+        if url.startswith("postgres://"):
+            self.database_url = "postgresql+asyncpg://" + url[len("postgres://") :]
+        elif url.startswith("postgresql://"):
+            self.database_url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+        if self.app_env.lower() == "production" and self.auth_dev_bypass:
+            raise ValueError("auth_dev_bypass cannot be enabled when app_env is production")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached Settings instance."""
+    return Settings()
