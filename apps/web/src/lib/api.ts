@@ -50,8 +50,12 @@ async function fetchBackend(path: string, init?: RequestInit): Promise<Response>
     return await fetch(`${baseUrl}${path}`, init);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
+    const isLocal =
+      baseUrl.includes("localhost") || baseUrl.includes("127.0.0.1");
     throw new Error(
-      `Cannot reach backend API at ${baseUrl} (${reason}). Start FastAPI on port 8000 (pass --host 0.0.0.0 for LAN access).`,
+      isLocal
+        ? `Cannot reach backend API at ${baseUrl} (${reason}). Start FastAPI on port 8000 (pass --host 0.0.0.0 for LAN access).`
+        : `Cannot reach backend API at ${baseUrl} (${reason}). If the free server just woke up, wait ~30–50 seconds and refresh.`,
     );
   }
 }

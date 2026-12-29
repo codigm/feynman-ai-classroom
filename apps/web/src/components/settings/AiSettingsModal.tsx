@@ -153,7 +153,22 @@ export function AiSettingsModal({
             </p>
           </div>
 
-          {draft.provider !== "default" ? (
+          {draft.provider === "default" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-blue-500/30 bg-blue-500/10 p-3 text-xs text-blue-100">
+              <span>
+                Want to paste your own free key? Pick{" "}
+                <strong>Google Gemini</strong> or <strong>Groq</strong> in the
+                dropdown above to reveal the API Key box.
+              </span>
+              <button
+                type="button"
+                onClick={() => handleProviderChange("gemini")}
+                className="rounded-[var(--radius-sm)] bg-blue-600 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-500"
+              >
+                Use My Gemini Key
+              </button>
+            </div>
+          ) : (
             <>
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
@@ -224,7 +239,7 @@ export function AiSettingsModal({
                 </div>
               ) : null}
             </>
-          ) : null}
+          )}
 
           {testResult ? (
             <div

@@ -12,6 +12,7 @@ import {
   FolderArchive,
   GitBranch,
   Globe,
+  HelpCircle,
   Image as ImageIcon,
   KeyRound,
   Link2,
@@ -37,6 +38,10 @@ import {
 } from "@/lib/api";
 import { useAppIdentity } from "@/components/auth/AppAuthProvider";
 import { ClerkHeaderControls } from "@/components/auth/ClerkHeaderControls";
+import {
+  hasSeenTutorial,
+  WelcomeTutorialModal,
+} from "@/components/onboarding/WelcomeTutorialModal";
 import { AiSettingsModal } from "@/components/settings/AiSettingsModal";
 import {
   DEFAULT_AI_SETTINGS,
@@ -91,6 +96,7 @@ export default function LobbyPage() {
   } = useAppIdentity();
   const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
   const [sessions, setSessions] = useState<SessionDto[]>([]);
   const [publicSessions, setPublicSessions] = useState<SessionDto[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
@@ -156,6 +162,9 @@ export default function LobbyPage() {
 
   useEffect(() => {
     setAiSettings(loadAiSettings());
+    if (!hasSeenTutorial()) {
+      setTutorialOpen(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -321,6 +330,15 @@ export default function LobbyPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-space-2">
+          <button
+            type="button"
+            onClick={() => setTutorialOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-blue-500/60 hover:text-[var(--text-primary)]"
+          >
+            <HelpCircle className="h-3.5 w-3.5 text-blue-400" />
+            Guide
+          </button>
+
           <button
             type="button"
             onClick={() => setAiModalOpen(true)}
@@ -1013,6 +1031,13 @@ export default function LobbyPage() {
           initialSettings={aiSettings}
           onClose={() => setAiModalOpen(false)}
           onChange={setAiSettings}
+        />
+      ) : null}
+
+      {tutorialOpen ? (
+        <WelcomeTutorialModal
+          onClose={() => setTutorialOpen(false)}
+          onOpenAiSettings={() => setAiModalOpen(true)}
         />
       ) : null}
     </main>
