@@ -12,20 +12,23 @@ import {
   Download,
   History,
 } from "lucide-react";
+import { useAppIdentity } from "@/components/auth/AppAuthProvider";
 import {
-  DEFAULT_IDENTITY,
   downloadReportPdfBlob,
   fetchReplayAudioBlob,
   getSessionReport,
-  loadDevIdentity,
 } from "@/lib/api";
-import type { DevIdentity, SessionReportBundleDto } from "@/lib/contracts";
+import type {
+  InterviewDebriefDto,
+  SessionReportBundleDto,
+} from "@/lib/contracts";
 
 export default function SessionReportPage() {
   const params = useParams<{ id: string }>();
   const sessionId = params.id;
 
-  const [identity, setIdentity] = useState<DevIdentity>(DEFAULT_IDENTITY);
+  const { identity, authReady, isAuthenticated, clerkEnabled } =
+    useAppIdentity();
   const [bundle, setBundle] = useState<SessionReportBundleDto | null>(null);
   const [replayIndex, setReplayIndex] = useState<number>(0);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -33,15 +36,23 @@ export default function SessionReportPage() {
   const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
-    const id = loadDevIdentity();
-    setIdentity(id);
+    if (!authReady) return;
+    if (!isAuthenticated) {
+      setError(
+        clerkEnabled
+          ? "Please sign in to view this report."
+          : "Authentication required.",
+      );
+      return;
+    }
+    setError(null);
     let createdObjectUrl: string | null = null;
-    getSessionReport(id, sessionId)
+    getSessionReport(identity, sessionId)
       .then((data) => {
         setBundle(data);
         setReplayIndex(Math.max(0, data.replay_events.length - 1));
         if (data.session.replay_audio_url) {
-          void fetchReplayAudioBlob(id, sessionId)
+          void fetchReplayAudioBlob(identity, sessionId)
             .then((blob) => {
               createdObjectUrl = URL.createObjectURL(blob);
               setAudioUrl(createdObjectUrl);
@@ -57,7 +68,7 @@ export default function SessionReportPage() {
     return () => {
       if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
     };
-  }, [sessionId]);
+  }, [authReady, isAuthenticated, clerkEnabled, identity, sessionId]);
 
   const handleDownloadPdf = async () => {
     setDownloading(true);
@@ -100,12 +111,24 @@ export default function SessionReportPage() {
   } = bundle;
   const topics = report.syllabus_coverage.topics ?? [];
   const personaSummary = report.syllabus_coverage.persona_summary ?? {};
+  const rawCoverage = report.syllabus_coverage as unknown as Partial<InterviewDebriefDto>;
+  const isInterview = rawCoverage.report_type === "interview";
+  const debrief = isInterview ? (rawCoverage as InterviewDebriefDto) : null;
   const activeReplay = replayEvents[replayIndex];
   const matchedSnapshot = activeReplay
     ? [...canvasSnapshots]
         .reverse()
         .find((snap) => snap.seq_id <= activeReplay.seq_id)
     : canvasSnapshots[canvasSnapshots.length - 1];
+
+  const verdictColor =
+    debrief?.verdict === "Strong Hire"
+      ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+      : debrief?.verdict === "Hire"
+        ? "bg-sky-500/20 text-sky-300 border-sky-500/40"
+        : debrief?.verdict === "Lean No Hire"
+          ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+          : "bg-rose-500/20 text-rose-300 border-rose-500/40";
 
   return (
     <main className="mx-auto max-w-6xl px-space-4 py-space-8">
@@ -122,12 +145,23 @@ export default function SessionReportPage() {
             <span className="rounded-[var(--radius-full)] bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium capitalize text-emerald-300">
               {session.status}
             </span>
+            {debrief ? (
+              <span
+                className={`rounded-[var(--radius-full)] border px-2.5 py-0.5 text-xs font-semibold ${verdictColor}`}
+              >
+                {debrief.verdict}
+              </span>
+            ) : null}
           </div>
           <h1 className="text-xl font-bold text-[var(--text-primary)]">
-            {session.title} — Feynman Mastery Report
+            {debrief
+              ? `${session.title} — ${debrief.company_name} Hiring Committee Debrief`
+              : `${session.title} — Feynman Mastery Report`}
           </h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Target Audience: {session.target_level}
+            {debrief
+              ? `${debrief.interview_type.replace("_", " ")} · ${debrief.seniority} · Hints used: ${debrief.hints_used}`
+              : `Target Audience: ${session.target_level}`}
           </p>
         </div>
 
@@ -136,7 +170,7 @@ export default function SessionReportPage() {
             <Award className="h-5 w-5 text-amber-400" />
             <div>
               <p className="text-[10px] uppercase text-[var(--text-muted)]">
-                Mastery Score
+                {debrief ? "Committee Score" : "Mastery Score"}
               </p>
               <p className="text-lg font-bold text-[var(--text-primary)]">
                 {report.overall_score.toFixed(1)}%
@@ -158,45 +192,163 @@ export default function SessionReportPage() {
 
       <div className="grid grid-cols-1 gap-space-6 lg:grid-cols-12">
         <section className="flex flex-col gap-space-4 lg:col-span-7">
-          <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-space-6">
-            <h2 className="mb-space-3 text-base font-semibold">
-              Syllabus Coverage Cross-Check
-            </h2>
-            {topics.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">
-                No syllabus outline provided for this session.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-space-2">
-                {topics.map((entry) => (
-                  <div
-                    key={entry.topic}
-                    className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-space-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-medium capitalize">
-                        {entry.topic}
-                      </span>
-                      <span
-                        className={`rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-semibold uppercase ${
-                          entry.status === "covered"
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : entry.status === "partial"
-                              ? "bg-amber-500/15 text-amber-300"
-                              : "bg-rose-500/15 text-rose-300"
-                        }`}
-                      >
-                        {entry.status}
-                      </span>
+          {debrief ? (
+            <>
+              <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-space-6">
+                <h2 className="mb-space-3 text-base font-semibold">
+                  {debrief.company_name} Rubric Breakdown
+                </h2>
+                <div className="flex flex-col gap-3">
+                  {debrief.dimensions.map((d) => (
+                    <div key={d.dimension} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {d.dimension}
+                        </span>
+                        <span className="font-mono text-violet-300">
+                          {d.score}/100
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)]">
+                        <div
+                          className={`h-full rounded-full ${
+                            d.score >= 75
+                              ? "bg-emerald-500"
+                              : d.score >= 55
+                                ? "bg-amber-500"
+                                : "bg-rose-500"
+                          }`}
+                          style={{ width: `${Math.max(4, d.score)}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        {d.note}
+                      </p>
                     </div>
-                    <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                      {entry.evidence}
-                    </p>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            )}
-          </div>
+
+              <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-space-6">
+                <h2 className="mb-space-3 text-base font-semibold">
+                  Panel Votes &amp; Debrief
+                </h2>
+                <div className="grid grid-cols-1 gap-space-3 sm:grid-cols-2">
+                  {debrief.panel_debrief.map((p) => (
+                    <div
+                      key={p.persona_id}
+                      className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-space-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold">{p.name}</p>
+                          <p className="text-[10px] text-[var(--text-muted)]">
+                            {p.panel_role}
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-[var(--radius-full)] px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                            p.vote === "Yes"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : p.vote === "Lean Yes"
+                                ? "bg-sky-500/15 text-sky-300"
+                                : p.vote === "Lean No"
+                                  ? "bg-amber-500/15 text-amber-300"
+                                  : "bg-rose-500/15 text-rose-300"
+                          }`}
+                        >
+                          {p.vote}
+                        </span>
+                      </div>
+                      <p className="mt-2 text-xs text-[var(--text-secondary)]">
+                        {p.summary}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {debrief.upgraded_answers?.length ? (
+                <div className="rounded-[var(--radius-lg)] border border-violet-500/30 bg-[var(--surface-panel)] p-space-6">
+                  <h2 className="mb-space-3 text-base font-semibold text-violet-200">
+                    Strong Hire Answer Upgrades
+                  </h2>
+                  <div className="flex flex-col gap-3">
+                    {debrief.upgraded_answers.map((u, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-space-3 text-xs"
+                      >
+                        <p className="font-semibold text-[var(--text-primary)]">
+                          {u.question_context}
+                        </p>
+                        <p className="mt-1 text-amber-200">
+                          <strong>Weakness:</strong> {u.what_was_weak}
+                        </p>
+                        <p className="mt-1 text-emerald-200">
+                          <strong>Strong Hire version:</strong>{" "}
+                          {u.strong_hire_example}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {debrief.jd_gaps?.length ? (
+                <div className="rounded-[var(--radius-lg)] border border-amber-500/30 bg-[var(--surface-panel)] p-space-4">
+                  <p className="mb-1 text-xs font-semibold text-amber-300">
+                    Resume ↔ JD Gaps to Brush Up Before the Real Interview
+                  </p>
+                  <ul className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
+                    {debrief.jd_gaps.map((g) => (
+                      <li key={g}>• {g}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-space-6">
+              <h2 className="mb-space-3 text-base font-semibold">
+                Syllabus Coverage Cross-Check
+              </h2>
+              {topics.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  No syllabus outline provided for this session.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-space-2">
+                  {topics.map((entry) => (
+                    <div
+                      key={entry.topic}
+                      className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-space-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-medium capitalize">
+                          {entry.topic}
+                        </span>
+                        <span
+                          className={`rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-semibold uppercase ${
+                            entry.status === "covered"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : entry.status === "partial"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-rose-500/15 text-rose-300"
+                          }`}
+                        >
+                          {entry.status}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                        {entry.evidence}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-space-4 sm:grid-cols-2">
             <div className="rounded-[var(--radius-lg)] border border-emerald-500/30 bg-[var(--surface-panel)] p-space-4">

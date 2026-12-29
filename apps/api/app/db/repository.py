@@ -54,8 +54,9 @@ async def create_session(
     target_level: str,
     syllabus_topics: list[str],
     is_public: bool,
+    extra_dag_metadata: dict[str, Any] | None = None,
 ) -> Session:
-    """Create a new classroom session and register the host as active presenter."""
+    """Create a new classroom or interview session and register the host."""
     await ensure_workspace_and_user(db, principal)
 
     dag = SyllabusDAG()
@@ -68,13 +69,19 @@ async def create_session(
         dag.add_topic(clean, prerequisites=prereqs)
         prev_topic = clean
 
+    dag_payload: dict[str, Any] = {
+        "topics": dag.topological_order() if syllabus_topics else []
+    }
+    if extra_dag_metadata:
+        dag_payload.update(extra_dag_metadata)
+
     session = Session(
         workspace_id=principal.workspace_id,
         host_user_id=principal.user_id,
         active_presenter_id=principal.user_id,
         title=title.strip(),
         target_level=target_level,
-        syllabus_dag={"topics": dag.topological_order() if syllabus_topics else []},
+        syllabus_dag=dag_payload,
         status="active",
         is_public=is_public,
         invite_code=secrets.token_urlsafe(6).upper()[:8],

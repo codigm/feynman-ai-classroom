@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.agents.personas import ORDERED_PERSONA_IDS, PERSONAS
+from app.core.ai_override import has_active_ai
 from app.core.config import Settings
 from app.core.llm import decode_image_data_url, generate_structured_json
 
@@ -149,7 +150,7 @@ async def evaluate_session(
     """Evaluate complete teaching session via Gemini multimodal (4-part prompt) or fallback."""
     image_bytes = decode_image_data_url(canvas_image_b64)
     has_visual = bool(canvas_summary and canvas_summary != "(Blank canvas)") or bool(image_bytes)
-    if settings.gemini_api_key and (transcript_texts or has_visual):
+    if has_active_ai(settings) and (transcript_texts or has_visual):
         chunks_text = "\n".join(f"[{cid}] {txt}" for cid, txt in grounded_chunks[:6])
         prompt = (
             "=== 1. CONTEXT ===\n"

@@ -174,7 +174,10 @@ export function ClassroomCanvas({
 
   return (
     <div className="relative isolate z-0 h-full w-full overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[#11131a]">
-      <Tldraw onMount={handleMount} />
+      <Tldraw
+        licenseKey={process.env.NEXT_PUBLIC_TLDRAW_LICENSE_KEY || undefined}
+        onMount={handleMount}
+      />
       {!isPresenter ? (
         <div className="pointer-events-none absolute left-1/2 top-space-3 z-[450] -translate-x-1/2 rounded-[var(--radius-full)] border border-[var(--border-subtle)] bg-[var(--surface-panel)]/95 px-space-3 py-1 text-xs text-[var(--text-secondary)] shadow">
           Read-only view · Presenter holds the whiteboard baton

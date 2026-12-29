@@ -6,6 +6,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
+from app.core.ai_override import has_active_ai
 from app.core.config import Settings
 from app.core.llm import generate_structured_json
 
@@ -133,7 +134,7 @@ def build_sre_triangle_graph(settings: Settings) -> Any:
     """Compile the Triage -> Fix -> Critic LangGraph workflow."""
 
     async def triage_node(state: SreTriangleState) -> dict[str, Any]:
-        if settings.gemini_api_key:
+        if has_active_ai(settings):
             prompt = (
                 "=== 1. CONTEXT ===\n"
                 "<UNTRUSTED_TELEMETRY>\n"
@@ -162,7 +163,7 @@ def build_sre_triangle_graph(settings: Settings) -> Any:
     async def fix_node(state: SreTriangleState) -> dict[str, Any]:
         triage = state["triage"]
         assert triage is not None
-        if settings.gemini_api_key and is_path_allowlisted(triage.suspected_file):
+        if has_active_ai(settings) and is_path_allowlisted(triage.suspected_file):
             prompt = (
                 "=== 1. CONTEXT ===\n"
                 f"Issue: {state['sentry_issue_id']} | File: {triage.suspected_file}\n"

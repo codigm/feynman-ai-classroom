@@ -15,6 +15,11 @@ from app.db import repository
 from app.db.models import Document, DocumentChunk, Session
 from app.db.session import get_db_session
 from app.services.doc_ingest import IngestionResult, ingest_document_for_session
+from app.services.project_ingest import (
+    analyze_project_screenshot,
+    extract_zip_project_context,
+    fetch_github_repo_context,
+)
 from app.services.session_bus import SessionBusManager
 from app.services.url_ingest import fetch_and_extract_webpage
 
@@ -24,6 +29,10 @@ router = APIRouter(prefix="/api/v1/sessions", tags=["context"])
 class UrlContextRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2000)
     title: str = Field(default="", max_length=200)
+
+
+class GithubContextRequest(BaseModel):
+    repo_url: str = Field(min_length=15, max_length=500)
 
 
 class RawNoteUploadRequest(BaseModel):
@@ -341,6 +350,155 @@ async def ingest_context_url(
         title=doc_title,
         filename="webpage.md",
         raw_bytes=extracted_text.encode("utf-8"),
+    )
+    bus: SessionBusManager = request.app.state.session_bus
+    await _apply_ingestion_to_room(db, session, bus, result)
+    state = await _build_context_state(db, session, settings)
+    return {
+        **state,
+        "ingestion": {
+            "document_id": result.document_id,
+            "title": result.title,
+            "total_chunks": result.total_chunks,
+            "chunks_added": result.chunks_added,
+            "chunks_reused": result.chunks_reused,
+        },
+    }
+
+
+@router.post("/{session_id}/context/github")
+async def ingest_github_project(
+    session_id: str,
+    body: GithubContextRequest,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db_session),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    """Fetch a public GitHub repo (tree, commits, README, key source files) into RAG context."""
+    session = await repository.get_session_for_access(db, session_id, user)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    ensure_session_active(session)
+
+    try:
+        doc_title, repo_markdown = await fetch_github_repo_context(body.repo_url)
+    except (ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    result = await ingest_document_for_session(
+        db,
+        settings,
+        workspace_id=session.workspace_id,
+        session_id=session.id,
+        title=doc_title,
+        filename="github_repo.md",
+        raw_bytes=repo_markdown.encode("utf-8"),
+    )
+    bus: SessionBusManager = request.app.state.session_bus
+    await _apply_ingestion_to_room(db, session, bus, result)
+    state = await _build_context_state(db, session, settings)
+    return {
+        **state,
+        "ingestion": {
+            "document_id": result.document_id,
+            "title": result.title,
+            "total_chunks": result.total_chunks,
+            "chunks_added": result.chunks_added,
+            "chunks_reused": result.chunks_reused,
+        },
+    }
+
+
+@router.post("/{session_id}/context/zip")
+async def ingest_zip_project(
+    session_id: str,
+    request: Request,
+    file: UploadFile = File(...),  # noqa: B008
+    user: CurrentUser = Depends(get_current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db_session),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    """Upload a zipped local/private project (zip-slip & secret filtered) into RAG context."""
+    session = await repository.get_session_for_access(db, session_id, user)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    ensure_session_active(session)
+
+    raw = await file.read()
+    try:
+        doc_title, zip_markdown = extract_zip_project_context(file.filename or "project.zip", raw)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    result = await ingest_document_for_session(
+        db,
+        settings,
+        workspace_id=session.workspace_id,
+        session_id=session.id,
+        title=doc_title,
+        filename="zip_project.md",
+        raw_bytes=zip_markdown.encode("utf-8"),
+    )
+    bus: SessionBusManager = request.app.state.session_bus
+    await _apply_ingestion_to_room(db, session, bus, result)
+    state = await _build_context_state(db, session, settings)
+    return {
+        **state,
+        "ingestion": {
+            "document_id": result.document_id,
+            "title": result.title,
+            "total_chunks": result.total_chunks,
+            "chunks_added": result.chunks_added,
+            "chunks_reused": result.chunks_reused,
+        },
+    }
+
+
+@router.post("/{session_id}/context/screenshot")
+async def ingest_project_screenshot(
+    session_id: str,
+    request: Request,
+    file: UploadFile = File(...),  # noqa: B008
+    user: CurrentUser = Depends(get_current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db_session),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    """Analyze a UI or architecture screenshot via Gemini Vision and store it in RAG context."""
+    session = await repository.get_session_for_access(db, session_id, user)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    ensure_session_active(session)
+
+    raw = await file.read()
+    mime = (file.content_type or "image/png").split(";", maxsplit=1)[0].strip().lower()
+    try:
+        doc_title, md = await analyze_project_screenshot(
+            filename=file.filename or "screenshot.png",
+            image_bytes=raw,
+            mime_type=mime,
+            settings=settings,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    result = await ingest_document_for_session(
+        db,
+        settings,
+        workspace_id=session.workspace_id,
+        session_id=session.id,
+        title=doc_title,
+        filename="screenshot_analysis.md",
+        raw_bytes=md.encode("utf-8"),
     )
     bus: SessionBusManager = request.app.state.session_bus
     await _apply_ingestion_to_room(db, session, bus, result)

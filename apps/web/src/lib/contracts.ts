@@ -13,6 +13,94 @@ export type PersonaState =
 
 export type PacingMode = "quiet" | "balanced" | "active" | "manual";
 
+export type SessionMode = "classroom" | "interview";
+export type InterviewType =
+  | "full_panel"
+  | "coding_dsa"
+  | "system_design"
+  | "behavioral";
+export type InterviewSeniority = "intern" | "mid" | "senior";
+export type InterviewRoundLength = "quick" | "standard" | "full";
+export type InterviewFeedbackStyle = "realistic" | "coach";
+
+export interface InterviewRoundSpecDto {
+  number: number;
+  title: string;
+  focus: string;
+  persona_id: PersonaId;
+  persona_name: string;
+  requires_project: boolean;
+}
+
+export interface InterviewCompanyDto {
+  id: string;
+  display_name: string;
+  hiring_bar: string;
+  rubric_dimensions: string[];
+  rounds?: InterviewRoundSpecDto[];
+}
+
+export interface InterviewConfigDto {
+  target_company: string;
+  company_name: string;
+  interview_type: InterviewType;
+  seniority: InterviewSeniority;
+  round_length: InterviewRoundLength;
+  feedback_style: InterviewFeedbackStyle;
+}
+
+export interface InterviewStateDto {
+  active_interviewer_id: PersonaId;
+  active_interviewer_name: string;
+  active_interviewer_role: string;
+  company_name: string;
+  panel_order: PersonaId[];
+  rounds_pipeline?: InterviewRoundSpecDto[];
+  round_index: number;
+  round_number?: number;
+  round_title?: string;
+  round_focus?: string;
+  requires_project?: boolean;
+  followups_used: number;
+  max_followups: number;
+  turns_completed: number;
+  hints_used: number;
+  active_question: string;
+  last_signal: string;
+  last_bridge: string;
+  last_feedback: string;
+  last_hint: string;
+  citation_ids: string[];
+  started: boolean;
+}
+
+export interface InterviewDebriefDto {
+  report_type: "interview";
+  company_id: string;
+  company_name: string;
+  interview_type: string;
+  seniority: string;
+  verdict: "Strong Hire" | "Hire" | "Lean No Hire" | "No Hire";
+  overall_score: number;
+  hints_used: number;
+  dimensions: Array<{ dimension: string; score: number; note: string }>;
+  panel_debrief: Array<{
+    persona_id: string;
+    name: string;
+    panel_role: string;
+    vote: "Yes" | "Lean Yes" | "Lean No" | "No";
+    summary: string;
+  }>;
+  strengths: string[];
+  gaps_identified: string[];
+  jd_gaps: string[];
+  upgraded_answers: Array<{
+    question_context: string;
+    what_was_weak: string;
+    strong_hire_example: string;
+  }>;
+}
+
 export interface PersonaProfile {
   id: PersonaId;
   name: string;
@@ -85,6 +173,9 @@ export interface SessionDto {
   replay_audio_url?: string | null;
   started_at?: string | null;
   initial_listening_seconds?: number;
+  mode?: SessionMode;
+  interview_config?: InterviewConfigDto | null;
+  interview_state?: InterviewStateDto | null;
 }
 
 export interface RaisedHandItem {

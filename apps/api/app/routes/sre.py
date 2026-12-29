@@ -89,7 +89,7 @@ async def handle_sentry_webhook(
         except HTTPException:
             user = CurrentUser(
                 user_id="sentry-webhook",
-                workspace_id="dev-workspace-1",
+                workspace_id=settings.sre_default_workspace_id,
                 role=Role.TEACHER,
                 email="sentry@webhook.local",
             )

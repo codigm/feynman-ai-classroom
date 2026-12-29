@@ -1,11 +1,17 @@
 """Tenant-scoped classroom session REST endpoints and Presenter Baton handoff."""
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.interviewer import (
+    INTERVIEW_PANEL,
+    MAX_FOLLOWUPS_BY_LENGTH,
+    get_company_playbook,
+    get_company_rounds,
+)
 from app.core.auth import CurrentUser, ensure_session_active, get_current_user
 from app.db import repository
 from app.db.models import Session
@@ -23,6 +29,14 @@ class CreateSessionRequest(BaseModel):
     )
     syllabus_topics: list[str] = Field(default_factory=list, max_length=50)
     is_public: bool = False
+    mode: Literal["classroom", "interview"] = "classroom"
+    target_company: str = Field(default="google", max_length=40)
+    interview_type: Literal["full_panel", "coding_dsa", "system_design", "behavioral"] = (
+        "full_panel"
+    )
+    seniority: Literal["intern", "mid", "senior"] = "mid"
+    round_length: Literal["quick", "standard", "full"] = "standard"
+    feedback_style: Literal["realistic", "coach"] = "realistic"
 
 
 class TransferBatonRequest(BaseModel):
@@ -43,12 +57,20 @@ class SessionResponse(BaseModel):
     replay_audio_url: str | None = None
     started_at: str | None = None
     initial_listening_seconds: int = 60
+    mode: Literal["classroom", "interview"] = "classroom"
+    interview_config: dict[str, Any] | None = None
+    interview_state: dict[str, Any] | None = None
 
 
 def _to_response(session: Session) -> SessionResponse:
     from app.core.config import get_settings
 
     settings = get_settings()
+    dag = session.syllabus_dag if isinstance(session.syllabus_dag, dict) else {}
+    raw_mode = dag.get("mode")
+    mode: Literal["classroom", "interview"] = (
+        "interview" if raw_mode == "interview" else "classroom"
+    )
     return SessionResponse(
         id=session.id,
         workspace_id=session.workspace_id,
@@ -56,13 +78,16 @@ def _to_response(session: Session) -> SessionResponse:
         active_presenter_id=session.active_presenter_id,
         title=session.title,
         target_level=session.target_level,
-        syllabus_dag=session.syllabus_dag,
+        syllabus_dag=dag,
         status=session.status,
         is_public=session.is_public,
         invite_code=session.invite_code,
         replay_audio_url=session.replay_audio_url,
         started_at=session.started_at.isoformat() if session.started_at else None,
         initial_listening_seconds=settings.initial_listening_seconds,
+        mode=mode,
+        interview_config=dag.get("interview_config") if mode == "interview" else None,
+        interview_state=dag.get("interview_state") if mode == "interview" else None,
     )
 
 
@@ -72,7 +97,60 @@ async def create_classroom_session(
     user: CurrentUser = Depends(get_current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> SessionResponse:
-    """Create a new Feynman classroom session scoped to the caller's workspace."""
+    """Create a new Feynman classroom or mock interview session scoped to the caller's workspace."""
+    extra_meta: dict[str, Any] | None = None
+    if body.mode == "interview":
+        playbook = get_company_playbook(body.target_company)
+        rounds = list(get_company_rounds(playbook.id, body.interview_type))
+        panel_order = [r.persona_id for r in rounds]
+        first_round = rounds[0]
+        first_pid = first_round.persona_id
+        rounds_pipeline = [
+            {
+                "number": r.number,
+                "title": r.title,
+                "focus": r.focus,
+                "persona_id": r.persona_id,
+                "persona_name": INTERVIEW_PANEL[r.persona_id].name,
+                "requires_project": r.requires_project,
+            }
+            for r in rounds
+        ]
+        extra_meta = {
+            "mode": "interview",
+            "interview_config": {
+                "target_company": playbook.id,
+                "company_name": playbook.display_name,
+                "interview_type": body.interview_type,
+                "seniority": body.seniority,
+                "round_length": body.round_length,
+                "feedback_style": body.feedback_style,
+            },
+            "interview_state": {
+                "active_interviewer_id": first_pid,
+                "active_interviewer_name": INTERVIEW_PANEL[first_pid].name,
+                "active_interviewer_role": INTERVIEW_PANEL[first_pid].panel_role,
+                "company_name": playbook.display_name,
+                "panel_order": panel_order,
+                "rounds_pipeline": rounds_pipeline,
+                "round_index": 0,
+                "round_number": first_round.number,
+                "round_title": first_round.title,
+                "round_focus": first_round.focus,
+                "requires_project": first_round.requires_project,
+                "followups_used": 0,
+                "max_followups": MAX_FOLLOWUPS_BY_LENGTH.get(body.round_length, 1),
+                "turns_completed": 0,
+                "hints_used": 0,
+                "active_question": "",
+                "last_signal": "",
+                "last_bridge": "",
+                "last_feedback": "",
+                "last_hint": "",
+                "citation_ids": [],
+                "started": False,
+            },
+        }
     session = await repository.create_session(
         db=db,
         principal=user,
@@ -80,6 +158,7 @@ async def create_classroom_session(
         target_level=body.target_level,
         syllabus_topics=body.syllabus_topics,
         is_public=body.is_public,
+        extra_dag_metadata=extra_meta,
     )
     return _to_response(session)
 

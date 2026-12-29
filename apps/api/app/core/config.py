@@ -1,10 +1,12 @@
 """Centralized application settings and AI model registry."""
 
+import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated, Any
 
-from pydantic import model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _CONFIG_PATH = Path(__file__).resolve()
 _API_ENV_FILE = _CONFIG_PATH.parents[2] / ".env"
@@ -59,9 +61,35 @@ class Settings(BaseSettings):
     # Sentry SRE & Webhook Verification (Phase 6)
     sentry_dsn: str = ""
     sentry_webhook_secret: str = ""
+    sre_default_workspace_id: str = "dev-workspace-1"
 
-    cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    # Production launch safeguards & persistent replay audio storage
+    rate_limit_enabled: bool = True
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+    supabase_storage_bucket: str = "replays"
+
+    cors_origins: Annotated[list[str], NoDecode] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
     cors_origin_regex: str | None = None
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: Any) -> list[str]:
+        if isinstance(value, list):
+            return [str(v).strip().rstrip("/") for v in value if str(v).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    return [str(v).strip().rstrip("/") for v in parsed if str(v).strip()]
+            return [part.strip().rstrip("/") for part in raw.split(",") if part.strip()]
+        return ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     def effective_cors_origin_regex(self) -> str | None:
         """Return configured regex or permit local/LAN dev origins outside production."""
@@ -85,6 +113,8 @@ class Settings(BaseSettings):
             and "initial_listening_seconds" not in self.model_fields_set
         ):
             self.initial_listening_seconds = 0
+        if self.app_env.lower() == "test" and "rate_limit_enabled" not in self.model_fields_set:
+            self.rate_limit_enabled = False
         return self
 
 

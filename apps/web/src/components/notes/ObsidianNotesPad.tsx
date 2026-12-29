@@ -7,6 +7,7 @@ interface ObsidianNotesPadProps {
   sessionId: string;
   sessionTitle?: string;
   onSendToClass: (text: string) => void;
+  onContentChange?: (text: string) => void;
 }
 
 type PadMode = "write" | "split" | "preview";
@@ -164,6 +165,7 @@ export function ObsidianNotesPad({
   sessionId,
   sessionTitle = "Classroom Notes",
   onSendToClass,
+  onContentChange,
 }: ObsidianNotesPadProps) {
   const storageKey = `feynman_notes_${sessionId}`;
   const [content, setContent] = useState("");
@@ -173,20 +175,21 @@ export function ObsidianNotesPad({
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(storageKey);
-      if (saved !== null) {
-        setContent(saved);
-      } else {
-        setContent(
-          `# ${sessionTitle}\n\n## Core Intuition\nExplain the idea in simple words here...\n\n## Key Links\n- [[Concept A]] connects to [[Concept B]]\n\n> Tip: Click **Send Note to Class** to teach purely by typing!\n`,
-        );
-      }
+      const initial =
+        saved !== null
+          ? saved
+          : `# ${sessionTitle}\n\n## Core Intuition\nExplain the idea in simple words here...\n\n## Key Links\n- [[Concept A]] connects to [[Concept B]]\n\n> Tip: Click **Send Note to Class** to teach purely by typing!\n`;
+      setContent(initial);
+      onContentChange?.(initial);
     } catch {
       // Ignore storage read errors
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey, sessionTitle]);
 
   const handleChange = (next: string) => {
     setContent(next);
+    onContentChange?.(next);
     try {
       window.localStorage.setItem(storageKey, next);
     } catch {
@@ -215,17 +218,16 @@ export function ObsidianNotesPad({
   const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
 
   return (
-    <div className="flex h-full min-h-[360px] flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[#14161f]">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[#14161f]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#1a1d28] px-3 py-2">
         <div className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-slate-700/70 bg-[#12141c] p-0.5">
           <button
             type="button"
             onClick={() => setMode("write")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-              mode === "write"
-                ? "bg-violet-600/30 text-violet-200"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${mode === "write"
+              ? "bg-violet-600/30 text-violet-200"
+              : "text-slate-400 hover:text-slate-200"
+              }`}
           >
             <PenLine className="h-3 w-3" />
             Write
@@ -233,11 +235,10 @@ export function ObsidianNotesPad({
           <button
             type="button"
             onClick={() => setMode("split")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-              mode === "split"
-                ? "bg-violet-600/30 text-violet-200"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${mode === "split"
+              ? "bg-violet-600/30 text-violet-200"
+              : "text-slate-400 hover:text-slate-200"
+              }`}
           >
             <Columns2 className="h-3 w-3" />
             Split
@@ -245,11 +246,10 @@ export function ObsidianNotesPad({
           <button
             type="button"
             onClick={() => setMode("preview")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-              mode === "preview"
-                ? "bg-violet-600/30 text-violet-200"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${mode === "preview"
+              ? "bg-violet-600/30 text-violet-200"
+              : "text-slate-400 hover:text-slate-200"
+              }`}
           >
             <Eye className="h-3 w-3" />
             Preview
@@ -264,7 +264,7 @@ export function ObsidianNotesPad({
             type="button"
             onClick={handleDownload}
             className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-slate-700 bg-slate-800/70 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
-            title="Download note as .md for Obsidian"
+            title="Download note as .md"
           >
             <Download className="h-3 w-3" />
             .md
@@ -282,9 +282,8 @@ export function ObsidianNotesPad({
       </div>
 
       <div
-        className={`grid min-h-0 flex-1 ${
-          mode === "split" ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"
-        }`}
+        className={`grid min-h-0 flex-1 ${mode === "split" ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"
+          }`}
       >
         {mode === "write" || mode === "split" ? (
           <textarea
@@ -292,9 +291,8 @@ export function ObsidianNotesPad({
             onChange={(e) => handleChange(e.target.value)}
             placeholder="Write Markdown notes here... supports # headings, **bold**, *italic*, `code`, > quotes, and [[WikiLinks]]"
             spellCheck={false}
-            className={`h-full min-h-[260px] w-full resize-none bg-[#14161f] p-4 font-mono text-xs leading-relaxed text-slate-100 outline-none placeholder:text-slate-600 ${
-              mode === "split" ? "border-b border-slate-800 md:border-r md:border-b-0" : ""
-            }`}
+            className={`h-full min-h-[260px] w-full resize-none bg-[#14161f] p-4 font-mono text-xs leading-relaxed text-slate-100 outline-none placeholder:text-slate-600 ${mode === "split" ? "border-b border-slate-800 md:border-r md:border-b-0" : ""
+              }`}
           />
         ) : null}
 

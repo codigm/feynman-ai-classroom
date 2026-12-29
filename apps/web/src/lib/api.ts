@@ -1,13 +1,22 @@
+import { getAiHeaders, type AiSettings } from "@/lib/aiSettings";
 import type {
   ApprovalMutationDto,
   ContextStateDto,
   DevIdentity,
   EvaluationReportDto,
+  InterviewCompanyDto,
+  InterviewFeedbackStyle,
+  InterviewRoundLength,
+  InterviewSeniority,
+  InterviewStateDto,
+  InterviewType,
   LiveKitTokenDto,
   ParticipantPresence,
   SessionDto,
+  SessionMode,
   SessionReportBundleDto,
   SreIncidentDto,
+  TtsCue,
   UserRole,
 } from "@/lib/contracts";
 
@@ -69,12 +78,14 @@ export async function getAuthToken(): Promise<string | null> {
 async function buildAuthHeaders(
   identity: DevIdentity,
   extra?: HeadersInit,
+  aiOverride?: AiSettings,
 ): Promise<Record<string, string>> {
   const token = await getAuthToken();
   const base: Record<string, string> = {
     "x-dev-user-id": identity.userId,
     "x-dev-workspace-id": identity.workspaceId,
     "x-dev-role": identity.role,
+    ...getAiHeaders(aiOverride),
   };
   if (token) {
     base.Authorization = `Bearer ${token}`;
@@ -83,6 +94,40 @@ async function buildAuthHeaders(
     Object.assign(base, extra);
   }
   return base;
+}
+
+export async function testAiConnection(
+  identity: DevIdentity,
+  aiOverride?: AiSettings,
+): Promise<{
+  ok: boolean;
+  provider: string;
+  model: string;
+  latency_ms: number;
+  reply?: string;
+  error?: string;
+}> {
+  const headers = await buildAuthHeaders(
+    identity,
+    { "Content-Type": "application/json" },
+    aiOverride,
+  );
+  const res = await fetchBackend("/api/v1/ai/test", {
+    method: "POST",
+    headers,
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`AI test ${res.status}: ${errText || res.statusText}`);
+  }
+  return (await res.json()) as {
+    ok: boolean;
+    provider: string;
+    model: string;
+    latency_ms: number;
+    reply?: string;
+    error?: string;
+  };
 }
 
 export const DEFAULT_IDENTITY: DevIdentity = {
@@ -152,9 +197,43 @@ export function createSession(
     target_level: "beginner" | "undergraduate" | "senior_architect";
     syllabus_topics: string[];
     is_public: boolean;
+    mode?: SessionMode;
+    target_company?: string;
+    interview_type?: InterviewType;
+    seniority?: InterviewSeniority;
+    round_length?: InterviewRoundLength;
+    feedback_style?: InterviewFeedbackStyle;
   },
 ): Promise<SessionDto> {
   return apiFetch<SessionDto>("/api/v1/sessions", identity, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function listInterviewCompanies(
+  identity: DevIdentity,
+): Promise<InterviewCompanyDto[]> {
+  return apiFetch<InterviewCompanyDto[]>("/api/v1/interview/companies", identity);
+}
+
+export function runInterviewTurn(
+  identity: DevIdentity,
+  sessionId: string,
+  body: {
+    action: "start" | "done_answering" | "hint" | "skip";
+    answer_text?: string;
+    notes_text?: string;
+    image_data_url?: string;
+  },
+): Promise<{
+  session_id: string;
+  action?: string;
+  interview_state: InterviewStateDto;
+  hint_text?: string;
+  tts_cue: TtsCue | null;
+}> {
+  return apiFetch(`/api/v1/sessions/${sessionId}/interview/turn`, identity, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -346,6 +425,56 @@ export function addContextUrl(
     method: "POST",
     body: JSON.stringify({ url, ...(title?.trim() ? { title: title.trim() } : {}) }),
   });
+}
+
+export function addGithubProject(
+  identity: DevIdentity,
+  sessionId: string,
+  repoUrl: string,
+): Promise<ContextStateDto> {
+  return apiFetch(`/api/v1/sessions/${sessionId}/context/github`, identity, {
+    method: "POST",
+    body: JSON.stringify({ repo_url: repoUrl }),
+  });
+}
+
+export async function uploadZipProject(
+  identity: DevIdentity,
+  sessionId: string,
+  file: File,
+): Promise<ContextStateDto> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetchBackend(`/api/v1/sessions/${sessionId}/context/zip`, {
+    method: "POST",
+    headers: await buildAuthHeaders(identity),
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(`ZIP upload ${res.status}: ${await res.text()}`);
+  }
+  return (await res.json()) as ContextStateDto;
+}
+
+export async function uploadProjectScreenshot(
+  identity: DevIdentity,
+  sessionId: string,
+  file: File,
+): Promise<ContextStateDto> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetchBackend(
+    `/api/v1/sessions/${sessionId}/context/screenshot`,
+    {
+      method: "POST",
+      headers: await buildAuthHeaders(identity),
+      body: form,
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Screenshot upload ${res.status}: ${await res.text()}`);
+  }
+  return (await res.json()) as ContextStateDto;
 }
 
 export function prepareGateMutation(

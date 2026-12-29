@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
-import { ClerkAuthBridge } from "@/components/auth/ClerkAuthBridge";
+import {
+  ClerkAppAuthProvider,
+  DevAppAuthProvider,
+} from "@/components/auth/AppAuthProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -21,11 +24,10 @@ export default function RootLayout({
       <body className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased">
         {hasClerkKey ? (
           <ClerkProvider>
-            <ClerkAuthBridge />
-            {children}
+            <ClerkAppAuthProvider>{children}</ClerkAppAuthProvider>
           </ClerkProvider>
         ) : (
-          children
+          <DevAppAuthProvider>{children}</DevAppAuthProvider>
         )}
       </body>
     </html>

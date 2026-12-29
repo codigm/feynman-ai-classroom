@@ -16,6 +16,7 @@ from mcp_docs.chunker import (
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ai_override import get_ai_override
 from app.core.config import Settings
 from app.core.llm import get_genai_client
 from app.core.primitives import diff_chunks
@@ -59,13 +60,39 @@ def deterministic_embedding(text: str, dimensions: int = 768) -> list[float]:
     return vec
 
 
+def _keyword_score(query: str, content: str) -> float:
+    """Fast token-overlap fallback score (used when non-Gemini BYOK has no 768-dim embeddings)."""
+    q_tokens = set(_TOKEN_RE.findall(query.lower()))
+    if not q_tokens:
+        return 0.0
+    c_tokens = _TOKEN_RE.findall(content.lower())
+    if not c_tokens:
+        return 0.0
+    counts: dict[str, int] = {}
+    for tok in c_tokens:
+        if tok in q_tokens:
+            counts[tok] = counts.get(tok, 0) + 1
+    # BM25-inspired saturation so repeated words boost cleanly without dominating
+    score = sum((cnt * 2.2) / (cnt + 1.2) for cnt in counts.values())
+    return score / math.sqrt(len(q_tokens))
+
+
 async def compute_embedding(text: str, settings: Settings) -> list[float]:
     """Embed text using Gemini Embeddings if configured, else deterministic projection."""
-    if settings.gemini_api_key:
+    override = get_ai_override()
+    if override is not None and override.provider != "gemini":
+        return deterministic_embedding(text, dimensions=settings.embedding_dimensions)
+
+    api_key = (
+        override.api_key
+        if (override is not None and override.provider == "gemini")
+        else settings.gemini_api_key
+    )
+    if api_key:
         try:
             from google.genai import types
 
-            client = get_genai_client(settings.gemini_api_key, timeout_ms=15_000)
+            client = get_genai_client(api_key, timeout_ms=15_000)
             resp = await client.aio.models.embed_content(
                 model=settings.embedding_model,
                 contents=text,
@@ -213,6 +240,25 @@ async def retrieve_grounded_chunks(
     )
     if (await db.execute(has_any_stmt)).first() is None:
         return []
+
+    override = get_ai_override()
+    if override is not None and override.provider != "gemini":
+        kw_stmt = select(DocumentChunk).where(DocumentChunk.workspace_id == workspace_id)
+        kw_rows = list((await db.execute(kw_stmt)).scalars().all())
+        if session_id is not None:
+            scoped_kw = [
+                r for r in kw_rows if (r.chunk_metadata or {}).get("session_id") == session_id
+            ]
+            if scoped_kw:
+                kw_rows = scoped_kw
+        if not kw_rows:
+            return []
+        ranked = sorted(
+            kw_rows,
+            key=lambda row: _keyword_score(query_text or "", row.content),
+            reverse=True,
+        )
+        return [(row.id, row.content) for row in ranked[:top_k]]
 
     query_vec = await compute_embedding(query_text or "overview", settings)
 

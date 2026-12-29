@@ -14,7 +14,7 @@ from app.db.session import get_db_session
 from app.services.livekit_tokens import LiveKitTokenResult, mint_room_token
 from app.services.session_bus import SessionBusManager
 from app.services.stt_verifier import verify_transcript_segment
-from app.services.tts_pregen import synthesize_tts_wav
+from app.services.tts_pregen import synthesize_tts_audio
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["voice"])
 
@@ -175,10 +175,11 @@ async def speak_persona_tts(
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    wav_bytes = await synthesize_tts_wav(body.persona_id, body.text)
-    if wav_bytes is None:
+    result = await synthesize_tts_audio(body.persona_id, body.text)
+    if result is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Server TTS backend unavailable (install espeak-ng).",
+            detail="Server TTS backend unavailable.",
         )
-    return Response(content=wav_bytes, media_type="audio/wav")
+    audio_bytes, media_type = result
+    return Response(content=audio_bytes, media_type=media_type)

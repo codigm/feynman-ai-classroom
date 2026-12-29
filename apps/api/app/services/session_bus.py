@@ -387,6 +387,11 @@ class SessionBusManager:
         manual_check: bool = False,
     ) -> list[dict[str, Any]]:
         """Run Two-Stage LangGraph Gatekeeper outside room.lock and emit hand_raise events."""
+        if (
+            isinstance(session.syllabus_dag, dict)
+            and session.syllabus_dag.get("mode") == "interview"
+        ):
+            return []
         if not manual_check and settings.initial_listening_seconds > 0 and session.started_at:
             started = session.started_at
             if started.tzinfo is None:

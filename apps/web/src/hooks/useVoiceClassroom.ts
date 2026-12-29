@@ -89,6 +89,8 @@ export function useVoiceClassroom({
   const browserSttWorkingRef = useRef(false);
   const geminiSttEnabledRef = useRef(false);
   const speechActiveSinceRef = useRef<number | null>(null);
+  const lastSpeechAtRef = useRef<number>(0);
+  const clipStartedAtRef = useRef<number>(0);
   const sawSpeechInWindowRef = useRef(false);
   const sttBusyRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -225,7 +227,12 @@ export function useVoiceClassroom({
     try {
       if (navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
         });
         if (!mountedRef.current || connectGenRef.current !== gen) {
           stream.getTracks().forEach((t) => t.stop());
@@ -266,14 +273,16 @@ export function useVoiceClassroom({
           const avg = sum / data.length;
           const level = Math.min(100, Math.round((avg / 128) * 100));
           setAudioLevel(level);
-          if (avg > 6) {
+          if (avg > 8) {
+            const now = performance.now();
+            lastSpeechAtRef.current = now;
             sawSpeechInWindowRef.current = true;
             if (speechActiveSinceRef.current === null) {
-              speechActiveSinceRef.current = performance.now();
+              speechActiveSinceRef.current = now;
             } else if (
               !browserSttWorkingRef.current &&
               !geminiSttEnabledRef.current &&
-              performance.now() - speechActiveSinceRef.current > 2200
+              now - speechActiveSinceRef.current > 1800
             ) {
               geminiSttEnabledRef.current = true;
               setSttSource("gemini_fallback");
@@ -427,19 +436,39 @@ export function useVoiceClassroom({
       }
 
       if (typeof MediaRecorder !== "undefined" && sttStreamRef.current) {
+        // Silence-aware VAD segmentation: records the full phrase and only sends
+        // to Gemini STT after a natural ~1.1s pause (or 10s max), avoiding chopped words.
         sttLoopTimerRef.current = setInterval(() => {
-          if (
-            !micActiveRef.current ||
-            !geminiSttEnabledRef.current ||
-            sttBusyRef.current ||
-            !sawSpeechInWindowRef.current ||
-            !sttStreamRef.current
-          ) {
+          if (!micActiveRef.current || !geminiSttEnabledRef.current || !sttStreamRef.current) {
             return;
           }
+
+          const now = performance.now();
+          const activeRec = sttRecorderRef.current;
+
+          if (activeRec && activeRec.state === "recording") {
+            const silentMs = now - lastSpeechAtRef.current;
+            const durationMs = now - clipStartedAtRef.current;
+            if (silentMs >= 1100 || durationMs >= 10000) {
+              try {
+                activeRec.stop();
+              } catch {
+                sttRecorderRef.current = null;
+                sttBusyRef.current = false;
+                setInterimText("");
+              }
+            }
+            return;
+          }
+
+          if (sttBusyRef.current || !sawSpeechInWindowRef.current) {
+            return;
+          }
+
           sawSpeechInWindowRef.current = false;
           sttBusyRef.current = true;
-          setInterimText("Listening & transcribing voice...");
+          clipStartedAtRef.current = now;
+          setInterimText("Listening to your phrase...");
           const sttStream = sttStreamRef.current;
           const clipChunks: Blob[] = [];
           try {
@@ -452,18 +481,22 @@ export function useVoiceClassroom({
               sttRecorderRef.current = null;
               const mime = clipChunks[0]?.type || "audio/webm";
               const clipBlob = new Blob(clipChunks, { type: mime });
+              if (clipBlob.size <= 1200) {
+                setInterimText("");
+                sttBusyRef.current = false;
+                return;
+              }
+              setInterimText("Transcribing clearly...");
               void (async () => {
                 try {
-                  if (clipBlob.size > 500) {
-                    const res = await transcribeVoiceChunk(
-                      identityRef.current,
-                      sessionId,
-                      clipBlob,
-                    );
-                    const cleaned = res.text.trim();
-                    if (cleaned) {
-                      onTranscriptRef.current(cleaned, 0.92);
-                    }
+                  const res = await transcribeVoiceChunk(
+                    identityRef.current,
+                    sessionId,
+                    clipBlob,
+                  );
+                  const cleaned = res.text.trim();
+                  if (cleaned.length >= 2) {
+                    onTranscriptRef.current(cleaned, 0.94);
                   }
                 } catch {
                   // Keep live mic active if transient network error occurs
@@ -474,20 +507,11 @@ export function useVoiceClassroom({
               })();
             };
             clipRecorder.start();
-            setTimeout(() => {
-              if (clipRecorder.state !== "inactive") {
-                try {
-                  clipRecorder.stop();
-                } catch {
-                  sttBusyRef.current = false;
-                }
-              }
-            }, 3000);
           } catch {
             sttBusyRef.current = false;
             setInterimText("");
           }
-        }, 3600);
+        }, 250);
       }
     } catch (err) {
       await stopVoice();

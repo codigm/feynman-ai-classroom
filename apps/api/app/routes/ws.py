@@ -2,6 +2,12 @@
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, status
 
+from app.core.ai_override import (
+    AIProviderOverride,
+    build_ai_override,
+    reset_ai_override,
+    set_ai_override,
+)
 from app.core.auth import Role, get_ws_user
 from app.core.config import Settings, get_settings
 from app.db import repository
@@ -49,6 +55,7 @@ async def classroom_websocket(websocket: WebSocket, session_id: str) -> None:
             session=session,
         )
 
+    connection_ai_override: AIProviderOverride | None = None
     try:
         while True:
             incoming = await websocket.receive_json()
@@ -58,6 +65,28 @@ async def classroom_websocket(websocket: WebSocket, session_id: str) -> None:
             payload = incoming.get("payload")
             if not isinstance(payload, dict):
                 payload = {}
+
+            if event_type == "configure_ai":
+                try:
+                    connection_ai_override = build_ai_override(
+                        provider_raw=str(payload.get("provider") or ""),
+                        api_key_raw=str(payload.get("api_key") or ""),
+                        model_raw=str(payload.get("model") or ""),
+                        base_url_raw=str(payload.get("base_url") or ""),
+                        settings=settings,
+                    )
+                except ValueError as exc:
+                    await websocket.send_json(
+                        {
+                            "seq_id": 0,
+                            "session_id": session_id,
+                            "actor_type": "system",
+                            "actor_id": "session_bus",
+                            "event_type": "action_rejected",
+                            "payload": {"detail": str(exc)},
+                        }
+                    )
+                continue
 
             live_presenter = room.active_presenter_id or session.active_presenter_id
             is_presenter_or_host = user.user_id in (live_presenter, session.host_user_id)
@@ -122,15 +151,19 @@ async def classroom_websocket(websocket: WebSocket, session_id: str) -> None:
                             }
                         )
                 elif event_type == "evaluate_classroom":
-                    await bus.evaluate_room_agents(
-                        db=db,
-                        room=room,
-                        session=session,
-                        settings=settings,
-                        latest_text=str(payload.get("latest_text") or ""),
-                        current_topic=str(payload.get("current_topic") or ""),
-                        manual_check=True,
-                    )
+                    token = set_ai_override(connection_ai_override)
+                    try:
+                        await bus.evaluate_room_agents(
+                            db=db,
+                            room=room,
+                            session=session,
+                            settings=settings,
+                            latest_text=str(payload.get("latest_text") or ""),
+                            current_topic=str(payload.get("current_topic") or ""),
+                            manual_check=True,
+                        )
+                    finally:
+                        reset_ai_override(token)
                 else:
                     await bus.publish_event(
                         db=db,
@@ -142,11 +175,15 @@ async def classroom_websocket(websocket: WebSocket, session_id: str) -> None:
                         stt_threshold=settings.stt_confidence_threshold,
                     )
                     if event_type == "transcript_chunk" and payload.get("evaluate_agents") is True:
-                        await bus.evaluate_room_agents(
-                            db=db,
-                            room=room,
-                            session=session,
-                            settings=settings,
-                        )
+                        token = set_ai_override(connection_ai_override)
+                        try:
+                            await bus.evaluate_room_agents(
+                                db=db,
+                                room=room,
+                                session=session,
+                                settings=settings,
+                            )
+                        finally:
+                            reset_ai_override(token)
     except (WebSocketDisconnect, RuntimeError):
         await bus.disconnect(session_id, user.user_id)

@@ -2,6 +2,7 @@
 
 from pydantic import BaseModel, Field
 
+from app.core.ai_override import has_active_ai
 from app.core.config import Settings
 from app.core.llm import generate_structured_json
 from app.core.primitives import SyllabusDAG
@@ -96,7 +97,7 @@ async def assess_context_sufficiency(
         )
 
     questions: list[ClarificationQuestion] = []
-    if settings.gemini_api_key:
+    if has_active_ai(settings):
         prompt = (
             f"1. CONTEXT: Topic='{topic}', Level='{target_level}', "
             f"MissingConcepts={missing[:5]}.\n"

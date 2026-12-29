@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isCustomAiActive, loadAiSettings } from "@/lib/aiSettings";
 import { getAuthToken, getWsBaseUrl } from "@/lib/api";
 import type {
   ClassroomEvent,
@@ -345,6 +346,11 @@ export function useSessionSocket(
         if (typeof presenter === "string") {
           setActivePresenterOverride(presenter);
         }
+      } else if (ev.event_type === "interview_turn") {
+        const cue = ev.payload.tts_cue as TtsCue | undefined;
+        if (cue?.text) {
+          setLatestTtsCue({ ...cue });
+        }
       } else if (ev.event_type === "context_updated") {
         setContextVersion((v) => v + 1);
       } else if (ev.event_type === "action_rejected") {
@@ -380,6 +386,20 @@ export function useSessionSocket(
         if (cancelled) return;
         attempt = 0;
         setConnectionStatus("connected");
+        const aiCfg = loadAiSettings();
+        if (isCustomAiActive(aiCfg)) {
+          ws.send(
+            JSON.stringify({
+              event_type: "configure_ai",
+              payload: {
+                provider: aiCfg.provider,
+                api_key: aiCfg.apiKey,
+                model: aiCfg.model,
+                base_url: aiCfg.baseUrl,
+              },
+            }),
+          );
+        }
       };
 
       ws.onmessage = (msg) => {
@@ -397,6 +417,14 @@ export function useSessionSocket(
         if (ev.code === 4409 || ev.code === 1000) {
           cancelled = true;
           setSessionCompleted(true);
+          setConnectionStatus("closed");
+          return;
+        }
+        if (ev.code === 1008) {
+          cancelled = true;
+          setSocketError(
+            "Authentication required or session access denied. Please sign in and reload.",
+          );
           setConnectionStatus("closed");
           return;
         }

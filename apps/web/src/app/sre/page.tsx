@@ -11,17 +11,17 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import { useAppIdentity } from "@/components/auth/AppAuthProvider";
 import {
   approveSreFixPr,
-  DEFAULT_IDENTITY,
   listSreIncidents,
-  loadDevIdentity,
   triggerSentryWebhook,
 } from "@/lib/api";
 import type { DevIdentity, SreIncidentDto } from "@/lib/contracts";
 
 export default function SreConsolePage() {
-  const [identity, setIdentity] = useState<DevIdentity>(DEFAULT_IDENTITY);
+  const { identity, authReady, isAuthenticated, clerkEnabled } =
+    useAppIdentity();
   const [circuitState, setCircuitState] = useState("closed");
   const [incidents, setIncidents] = useState<SreIncidentDto[]>([]);
   const [busy, setBusy] = useState(false);
@@ -38,10 +38,17 @@ export default function SreConsolePage() {
   }, []);
 
   useEffect(() => {
-    const id = loadDevIdentity();
-    setIdentity(id);
-    void refresh(id);
-  }, [refresh]);
+    if (!authReady) return;
+    if (!isAuthenticated) {
+      setNotice(
+        clerkEnabled
+          ? "Please sign in to view the AI SRE console."
+          : "Authentication required.",
+      );
+      return;
+    }
+    void refresh(identity);
+  }, [authReady, isAuthenticated, clerkEnabled, identity, refresh]);
 
   const simulateCrash = async (kind: "route" | "injection") => {
     setBusy(true);

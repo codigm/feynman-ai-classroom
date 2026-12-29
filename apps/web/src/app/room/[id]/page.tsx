@@ -23,17 +23,18 @@ import { HandRaiseHUD } from "@/components/classroom/HandRaiseHUD";
 import { PresenterBatonBar } from "@/components/classroom/PresenterBatonBar";
 import { PreFlightChecklistModal } from "@/components/context/PreFlightChecklistModal";
 import { ApprovalGateModal } from "@/components/gates/ApprovalGateModal";
+import { InterviewPanelHUD } from "@/components/interview/InterviewPanelHUD";
 import { ObsidianNotesPad } from "@/components/notes/ObsidianNotesPad";
 import { SpeechVerificationTicker } from "@/components/voice/SpeechVerificationTicker";
 import { VoiceControlsBar } from "@/components/voice/VoiceControlsBar";
 import { useSessionSocket } from "@/hooks/useSessionSocket";
 import { useVoiceClassroom } from "@/hooks/useVoiceClassroom";
+import { useAppIdentity } from "@/components/auth/AppAuthProvider";
 import {
-  DEFAULT_IDENTITY,
   generateSessionReport,
   getSession,
   getSessionContext,
-  loadDevIdentity,
+  runInterviewTurn,
   togglePersonaMute,
   transferBaton,
   updateGlossaryTerms,
@@ -44,6 +45,7 @@ import {
   type ContextStateDto,
   type DevIdentity,
   type SessionDto,
+  type TtsCue,
 } from "@/lib/contracts";
 
 export default function ClassroomRoomPage() {
@@ -51,7 +53,8 @@ export default function ClassroomRoomPage() {
   const router = useRouter();
   const sessionId = params.id;
 
-  const [identity, setIdentity] = useState<DevIdentity>(DEFAULT_IDENTITY);
+  const { identity, authReady, isAuthenticated, clerkEnabled } =
+    useAppIdentity();
   const [session, setSession] = useState<SessionDto | null>(null);
   const [contextState, setContextState] = useState<ContextStateDto | null>(null);
   const [contextOpen, setContextOpen] = useState(false);
@@ -65,6 +68,10 @@ export default function ClassroomRoomPage() {
   const [stageView, setStageView] = useState<"whiteboard" | "notes">(
     "whiteboard",
   );
+  const [interviewBusy, setInterviewBusy] = useState(false);
+  const [interviewTtsOverride, setInterviewTtsOverride] =
+    useState<TtsCue | null>(null);
+  const notesTextRef = useRef<string>("");
   const autoBoardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshContext = useCallback(
@@ -80,19 +87,27 @@ export default function ClassroomRoomPage() {
   );
 
   useEffect(() => {
-    const id = loadDevIdentity();
-    setIdentity(id);
-    getSession(id, sessionId)
+    if (!authReady) return;
+    if (!isAuthenticated) {
+      setLoadError(
+        clerkEnabled
+          ? "Please sign in to access this classroom."
+          : "Authentication required.",
+      );
+      return;
+    }
+    setLoadError(null);
+    getSession(identity, sessionId)
       .then((loaded) => {
         setSession(loaded);
         if (loaded.status !== "completed") {
-          void updateGlossaryTerms(id, sessionId, [
+          void updateGlossaryTerms(identity, sessionId, [
             "Heuristic",
             "Recursion",
             "Invariant",
             "Closure",
           ]);
-          void refreshContext(id);
+          void refreshContext(identity);
         }
       })
       .catch((err) => {
@@ -100,7 +115,7 @@ export default function ClassroomRoomPage() {
           err instanceof Error ? err.message : "Failed to load room",
         );
       });
-  }, [sessionId, refreshContext]);
+  }, [authReady, isAuthenticated, clerkEnabled, identity, sessionId, refreshContext]);
 
   const {
     connectionStatus,
@@ -123,7 +138,11 @@ export default function ClassroomRoomPage() {
     pacingMode,
     events,
     sendEvent,
-  } = useSessionSocket(sessionId, identity, session?.status === "active");
+  } = useSessionSocket(
+    sessionId,
+    identity,
+    Boolean(authReady && isAuthenticated && session?.status === "active"),
+  );
 
   const isCompleted = session?.status === "completed" || sessionCompleted;
 
@@ -175,7 +194,7 @@ export default function ClassroomRoomPage() {
   } = useVoiceClassroom({
     sessionId,
     identity,
-    ttsCue: latestTtsCue,
+    ttsCue: interviewTtsOverride ?? latestTtsCue,
     onTranscriptChunk: handleTranscriptChunk,
   });
 
@@ -405,8 +424,8 @@ export default function ClassroomRoomPage() {
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-space-4 p-space-4 lg:grid-cols-12">
-        <div className="flex min-h-0 flex-col gap-space-2 lg:col-span-8">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
+        <div className="flex min-h-0 flex-col gap-2 lg:col-span-9">
           <div className="flex items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-0.5">
               <button
@@ -431,7 +450,7 @@ export default function ClassroomRoomPage() {
                 }`}
               >
                 <FileText className="h-3.5 w-3.5" />
-                Obsidian Notes
+                Notes
               </button>
             </div>
             <span className="hidden text-[11px] text-[var(--text-muted)] sm:inline">
@@ -442,7 +461,7 @@ export default function ClassroomRoomPage() {
           </div>
 
           <div
-            className="relative min-h-[360px] flex-1 lg:min-h-0"
+            className="relative min-h-[260px] flex-1 overflow-hidden lg:min-h-0"
             onDragOver={(e) => {
               e.preventDefault();
               setDragActive(true);
@@ -477,6 +496,9 @@ export default function ClassroomRoomPage() {
                 sessionId={sessionId}
                 sessionTitle={session?.title}
                 onSendToClass={(text) => handleTranscriptChunk(text, 1.0)}
+                onContentChange={(text) => {
+                  notesTextRef.current = text;
+                }}
               />
             </div>
             {dragActive ? (
@@ -508,7 +530,7 @@ export default function ClassroomRoomPage() {
           />
         </div>
 
-        <aside className="flex min-h-0 flex-col gap-space-3 overflow-y-auto lg:col-span-4">
+        <aside className="flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 lg:col-span-3">
           <div className="grid grid-cols-2 gap-space-2">
             <button
               type="button"
@@ -568,49 +590,198 @@ export default function ClassroomRoomPage() {
             </span>
           </button>
 
-          <HandRaiseHUD
-            raisedHands={raisedHands}
-            activeQuestion={activeQuestion}
-            checkingClass={checkingClass}
-            classCheckNote={classCheckNote}
-            autoCheckBoard={autoCheckBoard}
-            listeningRemainingSec={listeningRemainingSec}
-            pacingMode={pacingMode}
-            onChangePacingMode={(mode) => {
-              setActionError(null);
-              if (!sendEvent("set_pacing_mode", { pacing_mode: mode })) {
-                setActionError("Room socket disconnected — try again in a second.");
-              }
-            }}
-            onToggleAutoCheck={() => setAutoCheckBoard((v) => !v)}
-            onGrantFloor={handleGrantFloor}
-            onMarkAnswered={handleMarkAnswered}
-            onAskClass={() => {
-              setActionError(null);
-              if (!sendEvent("evaluate_classroom", {})) {
-                setActionError("Room socket disconnected — reconnecting, try again.");
-              }
-            }}
-          />
-
-          <ClassroomGrid>
-            {PERSONA_PROFILES.map((profile) => (
-              <ClassroomGrid.Avatar
-                key={profile.id}
-                profile={profile}
-                status={personaStates[profile.id] ?? "idle"}
-                questionPreview={handByActor.get(profile.id)}
-                speakingQuestion={
-                  activeQuestion?.actorId === profile.id
-                    ? activeQuestion.questionText
-                    : undefined
-                }
+          {session?.mode === "interview" &&
+          session.interview_config &&
+          session.interview_state ? (
+            <InterviewPanelHUD
+              config={session.interview_config}
+              state={session.interview_state}
+              busy={interviewBusy}
+              onStart={() => {
+                void (async () => {
+                  setInterviewBusy(true);
+                  setActionError(null);
+                  primeTts();
+                  try {
+                    const res = await runInterviewTurn(identity, sessionId, {
+                      action: "start",
+                      notes_text: notesTextRef.current,
+                    });
+                    setSession((prev) =>
+                      prev
+                        ? { ...prev, interview_state: res.interview_state }
+                        : prev,
+                    );
+                    if (res.tts_cue) setInterviewTtsOverride({ ...res.tts_cue });
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error
+                        ? err.message
+                        : "Failed to start interview",
+                    );
+                  } finally {
+                    setInterviewBusy(false);
+                  }
+                })();
+              }}
+              onDoneAnswering={() => {
+                void (async () => {
+                  setInterviewBusy(true);
+                  setActionError(null);
+                  primeTts();
+                  try {
+                    const recentText = transcriptSegments
+                      .slice(-6)
+                      .map((s) => s.full_text)
+                      .join(" ")
+                      .trim();
+                    const res = await runInterviewTurn(identity, sessionId, {
+                      action: "done_answering",
+                      answer_text: recentText,
+                      notes_text: notesTextRef.current,
+                    });
+                    setSession((prev) =>
+                      prev
+                        ? { ...prev, interview_state: res.interview_state }
+                        : prev,
+                    );
+                    if (res.tts_cue) setInterviewTtsOverride({ ...res.tts_cue });
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error
+                        ? err.message
+                        : "Failed to evaluate answer",
+                    );
+                  } finally {
+                    setInterviewBusy(false);
+                  }
+                })();
+              }}
+              onHint={() => {
+                void (async () => {
+                  setInterviewBusy(true);
+                  setActionError(null);
+                  try {
+                    const recentText = transcriptSegments
+                      .slice(-4)
+                      .map((s) => s.full_text)
+                      .join(" ")
+                      .trim();
+                    const res = await runInterviewTurn(identity, sessionId, {
+                      action: "hint",
+                      answer_text: recentText,
+                      notes_text: notesTextRef.current,
+                    });
+                    setSession((prev) =>
+                      prev
+                        ? { ...prev, interview_state: res.interview_state }
+                        : prev,
+                    );
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error
+                        ? err.message
+                        : "Failed to get hint",
+                    );
+                  } finally {
+                    setInterviewBusy(false);
+                  }
+                })();
+              }}
+              onSkip={() => {
+                void (async () => {
+                  setInterviewBusy(true);
+                  setActionError(null);
+                  primeTts();
+                  try {
+                    const res = await runInterviewTurn(identity, sessionId, {
+                      action: "skip",
+                      notes_text: notesTextRef.current,
+                    });
+                    setSession((prev) =>
+                      prev
+                        ? { ...prev, interview_state: res.interview_state }
+                        : prev,
+                    );
+                    if (res.tts_cue) setInterviewTtsOverride({ ...res.tts_cue });
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error
+                        ? err.message
+                        : "Failed to switch interviewer",
+                    );
+                  } finally {
+                    setInterviewBusy(false);
+                  }
+                })();
+              }}
+              onReplayVoice={() => {
+                const st = session.interview_state;
+                if (!st?.active_question) return;
+                primeTts();
+                setInterviewTtsOverride({
+                  persona_id: st.active_interviewer_id,
+                  text: st.active_question,
+                  pitch: 1.0,
+                  rate: 1.0,
+                  voice_hint: "en-US",
+                  cache_key: String(Date.now()),
+                });
+              }}
+            />
+          ) : (
+            <>
+              <HandRaiseHUD
+                raisedHands={raisedHands}
+                activeQuestion={activeQuestion}
+                checkingClass={checkingClass}
+                classCheckNote={classCheckNote}
+                autoCheckBoard={autoCheckBoard}
+                listeningRemainingSec={listeningRemainingSec}
+                pacingMode={pacingMode}
+                onChangePacingMode={(mode) => {
+                  setActionError(null);
+                  if (!sendEvent("set_pacing_mode", { pacing_mode: mode })) {
+                    setActionError(
+                      "Room socket disconnected — try again in a second.",
+                    );
+                  }
+                }}
+                onToggleAutoCheck={() => setAutoCheckBoard((v) => !v)}
                 onGrantFloor={handleGrantFloor}
                 onMarkAnswered={handleMarkAnswered}
-                onToggleMute={(pid, muted) => void handleToggleMute(pid, muted)}
+                onAskClass={() => {
+                  setActionError(null);
+                  if (!sendEvent("evaluate_classroom", {})) {
+                    setActionError(
+                      "Room socket disconnected — reconnecting, try again.",
+                    );
+                  }
+                }}
               />
-            ))}
-          </ClassroomGrid>
+
+              <ClassroomGrid>
+                {PERSONA_PROFILES.map((profile) => (
+                  <ClassroomGrid.Avatar
+                    key={profile.id}
+                    profile={profile}
+                    status={personaStates[profile.id] ?? "idle"}
+                    questionPreview={handByActor.get(profile.id)}
+                    speakingQuestion={
+                      activeQuestion?.actorId === profile.id
+                        ? activeQuestion.questionText
+                        : undefined
+                    }
+                    onGrantFloor={handleGrantFloor}
+                    onMarkAnswered={handleMarkAnswered}
+                    onToggleMute={(pid, muted) =>
+                      void handleToggleMute(pid, muted)
+                    }
+                  />
+                ))}
+              </ClassroomGrid>
+            </>
+          )}
 
           <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-space-3">
             <div className="mb-space-2 flex items-center gap-space-2 text-xs font-semibold text-[var(--text-secondary)]">

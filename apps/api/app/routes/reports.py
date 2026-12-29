@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.evaluator import coverage_list_to_dict, evaluate_session
+from app.agents.interviewer import evaluate_interview_session
 from app.core.auth import CurrentUser, get_current_user
 from app.core.config import Settings, get_settings
 from app.db import repository
@@ -17,17 +18,11 @@ from app.db.session import get_db_session
 from app.services.doc_ingest import retrieve_grounded_chunks
 from app.services.report_pdf import render_evaluation_pdf
 from app.services.session_bus import SessionBusManager
+from app.services.storage import AUDIO_MIME_BY_EXT, load_replay_audio, save_replay_audio
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["reports"])
 
-_REPLAYS_DIR = Path(__file__).resolve().parents[2] / ".replays"
 _MAX_AUDIO_BYTES = 25 * 1024 * 1024
-_AUDIO_MIME_BY_EXT = {
-    ".webm": "audio/webm",
-    ".ogg": "audio/ogg",
-    ".mp4": "audio/mp4",
-    ".wav": "audio/wav",
-}
 
 
 def _report_to_dict(report: EvaluationReport) -> dict[str, Any]:
@@ -102,23 +97,57 @@ async def generate_post_session_report(
         top_k=6,
     )
 
-    result = await evaluate_session(
-        topic=session.title,
-        target_level=session.target_level,
-        syllabus_topics=syllabus_topics,
-        transcript_texts=transcripts,
-        canvas_summary=canvas_summary,
-        questions_asked=questions_asked,
-        questions_answered=questions_answered,
-        grounded_chunks=grounded,
-        settings=settings,
-        canvas_image_b64=latest_snap.image_storage_path if latest_snap else None,
-    )
+    if dag.get("mode") == "interview":
+        config = dict(dag.get("interview_config") or {})
+        state = dict(dag.get("interview_state") or {})
+        qa_lines: list[str] = []
+        for ev in events:
+            p = ev.payload or {}
+            if ev.event_type == "interview_answer":
+                qa_lines.append(
+                    f"Q ({p.get('interviewer_id', 'panel')}): {p.get('question', '')}\n"
+                    f"A: {p.get('answer_text', '')}\n"
+                    f"Notes: {p.get('notes_excerpt', '')}\n"
+                    f"Flags: {p.get('red_flag_detected', '')}"
+                )
+        combined_transcript = "\n\n".join(qa_lines) or "\n".join(transcripts)
+        debrief = await evaluate_interview_session(
+            topic=session.title,
+            company_id=str(config.get("target_company") or "google"),
+            interview_type=str(config.get("interview_type") or "full_panel"),
+            seniority=str(config.get("seniority") or "mid"),
+            transcript_text=combined_transcript,
+            canvas_summary=canvas_summary,
+            hints_used=int(state.get("hints_used") or 0),
+            grounded_chunks=grounded,
+            canvas_image_b64=latest_snap.image_storage_path if latest_snap else None,
+            settings=settings,
+        )
+        coverage_dict = debrief.model_dump()
+        strengths_list = debrief.strengths
+        gaps_list = debrief.gaps_identified
+        overall_val = float(debrief.overall_score)
+    else:
+        result = await evaluate_session(
+            topic=session.title,
+            target_level=session.target_level,
+            syllabus_topics=syllabus_topics,
+            transcript_texts=transcripts,
+            canvas_summary=canvas_summary,
+            questions_asked=questions_asked,
+            questions_answered=questions_answered,
+            grounded_chunks=grounded,
+            settings=settings,
+            canvas_image_b64=latest_snap.image_storage_path if latest_snap else None,
+        )
+        coverage_dict = coverage_list_to_dict(result.syllabus_coverage)
+        coverage_dict["persona_summary"] = result.persona_summary
+        strengths_list = result.strengths
+        gaps_list = result.gaps_identified
+        overall_val = result.overall_score
 
     stmt = select(EvaluationReport).where(EvaluationReport.session_id == session.id)
     report = (await db.execute(stmt)).scalar_one_or_none()
-    coverage_dict = coverage_list_to_dict(result.syllabus_coverage)
-    coverage_dict["persona_summary"] = result.persona_summary
     pdf_url = f"/api/v1/sessions/{session.id}/report/pdf"
 
     if report is None:
@@ -126,17 +155,17 @@ async def generate_post_session_report(
             workspace_id=session.workspace_id,
             session_id=session.id,
             syllabus_coverage=coverage_dict,
-            strengths=result.strengths,
-            gaps_identified=result.gaps_identified,
-            overall_score=result.overall_score,
+            strengths=strengths_list,
+            gaps_identified=gaps_list,
+            overall_score=overall_val,
             pdf_report_url=pdf_url,
         )
         db.add(report)
     else:
         report.syllabus_coverage = coverage_dict
-        report.strengths = result.strengths
-        report.gaps_identified = result.gaps_identified
-        report.overall_score = result.overall_score
+        report.strengths = strengths_list
+        report.gaps_identified = gaps_list
+        report.overall_score = overall_val
         report.pdf_report_url = pdf_url
         report.generated_at = datetime.now(UTC)
 
@@ -247,18 +276,13 @@ async def download_report_pdf(
     )
 
 
-def _replay_audio_path(session_id: str, ext: str) -> Path:
-    safe_id = "".join(ch for ch in session_id if ch.isalnum() or ch in ("-", "_")) or "session"
-    _REPLAYS_DIR.mkdir(parents=True, exist_ok=True)
-    return (_REPLAYS_DIR / f"{safe_id}{ext}").resolve()
-
-
 @router.post("/{session_id}/replay-audio")
 async def upload_session_replay_audio(
     session_id: str,
     file: UploadFile = File(...),  # noqa: B008
     user: CurrentUser = Depends(get_current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db_session),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> dict[str, str]:
     """Persist recorded classroom audio replay scoped to session access."""
     session = await repository.get_session_for_access(db, session_id, user)
@@ -281,13 +305,8 @@ async def upload_session_replay_audio(
         )
 
     suffix = Path(file.filename or "replay.webm").suffix.lower()
-    ext = suffix if suffix in _AUDIO_MIME_BY_EXT else ".webm"
-    target = _replay_audio_path(session.id, ext)
-    for existing_ext in _AUDIO_MIME_BY_EXT:
-        old = _replay_audio_path(session.id, existing_ext)
-        if old != target and old.exists():
-            old.unlink()
-    target.write_bytes(raw)
+    ext = suffix if suffix in AUDIO_MIME_BY_EXT else ".webm"
+    await save_replay_audio(settings, session.id, ext, raw)
 
     replay_url = f"/api/v1/sessions/{session.id}/replay-audio"
     session.replay_audio_url = replay_url
@@ -300,15 +319,16 @@ async def get_session_replay_audio(
     session_id: str,
     user: CurrentUser = Depends(get_current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db_session),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> Response:
     """Stream saved session audio replay after tenant/session authorization."""
     session = await repository.get_session_for_access(db, session_id, user)
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    for ext, media_type in _AUDIO_MIME_BY_EXT.items():
-        candidate = _replay_audio_path(session.id, ext)
-        if candidate.exists():
-            return Response(content=candidate.read_bytes(), media_type=media_type)
+    found = await load_replay_audio(settings, session.id)
+    if found is not None:
+        audio_bytes, media_type = found
+        return Response(content=audio_bytes, media_type=media_type)
 
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Replay audio not found")

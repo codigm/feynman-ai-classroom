@@ -69,6 +69,14 @@ def build_tts_cue(persona_id: str, text: str) -> dict[str, object]:
     }
 
 
+_EDGE_NEURAL_VOICES: dict[str, str] = {
+    "priya": "en-IN-NeerjaNeural",
+    "marcus": "en-US-GuyNeural",
+    "jamie": "en-GB-SoniaNeural",
+    "ash": "en-US-AndrewNeural",
+    "sam": "en-AU-WilliamNeural",
+}
+
 _ESPEAK_PERSONA_ARGS: dict[str, tuple[str, str, str]] = {
     "priya": ("en-us+f3", "168", "58"),
     "marcus": ("en-us+m2", "162", "42"),
@@ -77,7 +85,55 @@ _ESPEAK_PERSONA_ARGS: dict[str, tuple[str, str, str]] = {
     "sam": ("en-gb", "152", "48"),
 }
 
-_TTS_WAV_CACHE = TTSAudioCache(max_items=64)
+_TTS_AUDIO_CACHE = TTSAudioCache(max_items=64)
+_TTS_MIME_CACHE: dict[str, str] = {}
+
+
+async def _synthesize_edge_tts_mp3(persona_id: str, text: str) -> bytes | None:
+    try:
+        import edge_tts
+
+        voice = _EDGE_NEURAL_VOICES.get(persona_id, "en-US-AriaNeural")
+        comm = edge_tts.Communicate(text, voice)
+        chunks: list[bytes] = []
+
+        async def _collect() -> None:
+            async for msg in comm.stream():
+                if msg.get("type") == "audio":
+                    data = msg.get("data")
+                    if isinstance(data, (bytes, bytearray)):
+                        chunks.append(bytes(data))
+
+        await asyncio.wait_for(_collect(), timeout=6.0)
+        mp3 = b"".join(chunks)
+        return mp3 if mp3 else None
+    except Exception:
+        return None
+
+
+async def synthesize_tts_audio(persona_id: str, text: str) -> tuple[bytes, str] | None:
+    """Synthesize clear neural MP3 speech via edge-tts, falling back to local espeak-ng WAV."""
+    cleaned = " ".join(text.strip().split())[:600]
+    if not cleaned:
+        return None
+
+    cache_key = TTSAudioCache.key_for(persona_id, cleaned)
+    cached = _TTS_AUDIO_CACHE.get(cache_key)
+    if cached is not None:
+        return cached, _TTS_MIME_CACHE.get(cache_key, "audio/mpeg")
+
+    # Prefer natural neural voices via edge-tts when online
+    mp3_bytes = await _synthesize_edge_tts_mp3(persona_id, cleaned)
+    if mp3_bytes:
+        _TTS_AUDIO_CACHE.put(persona_id, cleaned, mp3_bytes)
+        _TTS_MIME_CACHE[cache_key] = "audio/mpeg"
+        return mp3_bytes, "audio/mpeg"
+
+    # Offline fallback: local espeak-ng WAV
+    wav_bytes = await synthesize_tts_wav(persona_id, cleaned)
+    if wav_bytes:
+        return wav_bytes, "audio/wav"
+    return None
 
 
 async def synthesize_tts_wav(persona_id: str, text: str) -> bytes | None:
@@ -85,11 +141,6 @@ async def synthesize_tts_wav(persona_id: str, text: str) -> bytes | None:
     cleaned = " ".join(text.strip().split())[:600]
     if not cleaned:
         return None
-
-    cache_key = TTSAudioCache.key_for(persona_id, cleaned)
-    cached = _TTS_WAV_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
 
     espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
     if not espeak_bin:
@@ -113,5 +164,7 @@ async def synthesize_tts_wav(persona_id: str, text: str) -> bytes | None:
     stdout, _ = await proc.communicate()
     if proc.returncode != 0 or not stdout:
         return None
-    _TTS_WAV_CACHE.put(persona_id, cleaned, stdout)
+    cache_key = TTSAudioCache.key_for(persona_id, cleaned)
+    _TTS_AUDIO_CACHE.put(persona_id, cleaned, stdout)
+    _TTS_MIME_CACHE[cache_key] = "audio/wav"
     return stdout
