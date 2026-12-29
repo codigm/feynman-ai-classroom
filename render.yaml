@@ -12,6 +12,8 @@ services:
         value: production
       - key: AUTH_DEV_BYPASS
         value: "false"
+      - key: GUEST_MODE_ENABLED
+        value: "true"
       - key: RATE_LIMIT_ENABLED
         value: "true"
       - key: DATABASE_URL

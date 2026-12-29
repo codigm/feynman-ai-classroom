@@ -86,6 +86,7 @@ export default function LobbyPage() {
     authReady,
     isAuthenticated,
     clerkEnabled,
+    guestMode,
     setDevIdentity,
   } = useAppIdentity();
   const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
@@ -351,6 +352,11 @@ export default function LobbyPage() {
 
           {hasClerkKey ? (
             <ClerkHeaderControls />
+          ) : guestMode ? (
+            <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              Guest Mode (Private Workspace)
+            </span>
           ) : (
             <div className="flex flex-wrap items-center gap-space-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-space-2">
               <input

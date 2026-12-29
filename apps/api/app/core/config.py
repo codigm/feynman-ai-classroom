@@ -30,6 +30,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     auth_dev_bypass: bool = True
+    guest_mode_enabled: bool = False
 
     database_url: str = "sqlite+aiosqlite:///./feynman_dev.db"
 

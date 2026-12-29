@@ -266,3 +266,62 @@ def test_has_active_ai_recognizes_byok_without_server_key() -> None:
         assert has_active_ai(empty_settings) is True
     finally:
         reset_ai_override(tok)
+
+
+def test_guest_mode_isolates_per_guest_and_rejects_invalid_ids(tmp_path: Path) -> None:
+    db_file = tmp_path / "guest.db"
+    settings = Settings(
+        app_env="production",
+        auth_dev_bypass=False,
+        guest_mode_enabled=True,
+        database_url=f"sqlite+aiosqlite:///{db_file}",
+        gemini_api_key="",
+        rate_limit_enabled=False,
+        sentry_dsn="",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        # Missing or too-short guest ID fails closed with 401
+        assert client.get("/api/v1/sessions").status_code == 401
+        assert client.get("/api/v1/sessions", headers={"X-Guest-Id": "bad"}).status_code == 401
+
+        # Guest A creates a private room
+        created = client.post(
+            "/api/v1/sessions",
+            headers={"X-Guest-Id": "guestAlpha12345"},
+            json={
+                "title": "Python Closures",
+                "target_level": "beginner",
+                "syllabus_topics": ["Closures"],
+                "is_public": False,
+            },
+        )
+        assert created.status_code == 201
+        session_id = created.json()["id"]
+        assert created.json()["host_user_id"] == "guest_guestAlpha12345"
+        assert created.json()["workspace_id"] == "ws_guest_guestAlpha12345"
+
+        # Guest B cannot read or delete Guest A's private room
+        assert (
+            client.get(
+                f"/api/v1/sessions/{session_id}",
+                headers={"X-Guest-Id": "guestBravo67890"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.delete(
+                f"/api/v1/sessions/{session_id}",
+                headers={"X-Guest-Id": "guestBravo67890"},
+            ).status_code
+            == 404
+        )
+
+        # Guest A can read their own room cleanly
+        assert (
+            client.get(
+                f"/api/v1/sessions/{session_id}",
+                headers={"X-Guest-Id": "guestAlpha12345"},
+            ).status_code
+            == 200
+        )

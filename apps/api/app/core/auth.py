@@ -1,6 +1,7 @@
 """Clerk JWT verification, Role-Based Access Control (RBAC), and explicit dev mode auth."""
 
 import asyncio
+import re
 from collections.abc import Callable, Coroutine
 from enum import StrEnum
 from functools import lru_cache
@@ -27,6 +28,9 @@ class CurrentUser(BaseModel):
     workspace_id: str
     role: Role
     email: str = ""
+
+
+_GUEST_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 
 
 @lru_cache(maxsize=4)
@@ -110,6 +114,18 @@ async def resolve_principal(
     token_param = query_params.get("token")
     if token_param:
         return await _decode_clerk_jwt(str(token_param), settings)
+
+    if settings.guest_mode_enabled:
+        raw_guest = str(
+            headers.get("x-guest-id") or query_params.get("guest_id") or ""
+        ).strip()
+        if _GUEST_ID_RE.fullmatch(raw_guest):
+            return CurrentUser(
+                user_id=f"guest_{raw_guest}",
+                workspace_id=f"ws_guest_{raw_guest}",
+                role=Role.TEACHER,
+                email=f"guest_{raw_guest[:8]}@guest.local",
+            )
 
     if settings.auth_dev_bypass and settings.app_env.lower() != "production":
         return _extract_dev_user(headers, query_params)

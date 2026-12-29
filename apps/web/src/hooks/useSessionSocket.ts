@@ -376,6 +376,8 @@ export function useSessionSocket(
       });
       if (token) {
         params.set("token", token);
+      } else if (identity.userId.startsWith("guest_")) {
+        params.set("guest_id", identity.userId.slice("guest_".length));
       }
       const ws = new WebSocket(
         `${getWsBaseUrl()}/ws/sessions/${sessionId}?${params.toString()}`,

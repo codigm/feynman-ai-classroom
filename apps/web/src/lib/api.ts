@@ -75,6 +75,26 @@ export async function getAuthToken(): Promise<string | null> {
   }
 }
 
+const GUEST_ID_STORAGE_KEY = "feynman_guest_id_v1";
+
+export function getOrCreateGuestId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const existing = window.localStorage.getItem(GUEST_ID_STORAGE_KEY)?.trim();
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().replace(/-/g, "")
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+    window.localStorage.setItem(GUEST_ID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return "";
+  }
+}
+
 async function buildAuthHeaders(
   identity: DevIdentity,
   extra?: HeadersInit,
@@ -89,6 +109,11 @@ async function buildAuthHeaders(
   };
   if (token) {
     base.Authorization = `Bearer ${token}`;
+  } else if (identity.userId.startsWith("guest_")) {
+    const rawGuestId = identity.userId.slice("guest_".length);
+    if (rawGuestId) {
+      base["X-Guest-Id"] = rawGuestId;
+    }
   }
   if (extra && !(extra instanceof Headers) && !Array.isArray(extra)) {
     Object.assign(base, extra);

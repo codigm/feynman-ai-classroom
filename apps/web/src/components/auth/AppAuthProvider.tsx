@@ -11,6 +11,7 @@ import {
 import { useAuth } from "@clerk/nextjs";
 import {
   DEFAULT_IDENTITY,
+  getOrCreateGuestId,
   loadDevIdentity,
   saveDevIdentity,
   setAuthTokenGetter,
@@ -22,6 +23,7 @@ export interface AppAuthContextValue {
   authReady: boolean;
   isAuthenticated: boolean;
   clerkEnabled: boolean;
+  guestMode: boolean;
   setDevIdentity: (next: DevIdentity) => void;
 }
 
@@ -30,6 +32,7 @@ const AppAuthContext = createContext<AppAuthContextValue>({
   authReady: false,
   isAuthenticated: false,
   clerkEnabled: false,
+  guestMode: false,
   setDevIdentity: () => undefined,
 });
 
@@ -73,6 +76,7 @@ export function ClerkAppAuthProvider({
       authReady: Boolean(isLoaded && bridgeReady),
       isAuthenticated: Boolean(isLoaded && isSignedIn && userId),
       clerkEnabled: true,
+      guestMode: false,
       setDevIdentity: () => undefined,
     }),
     [identity, isLoaded, bridgeReady, isSignedIn, userId],
@@ -82,6 +86,8 @@ export function ClerkAppAuthProvider({
     <AppAuthContext.Provider value={value}>{children}</AppAuthContext.Provider>
   );
 }
+
+const isGuestModeEnv = process.env.NEXT_PUBLIC_GUEST_MODE === "true";
 
 export function DevAppAuthProvider({
   children,
@@ -93,11 +99,23 @@ export function DevAppAuthProvider({
 
   useEffect(() => {
     setAuthTokenGetter(null);
-    setIdentity(loadDevIdentity());
+    if (isGuestModeEnv) {
+      const gid = getOrCreateGuestId();
+      if (gid) {
+        setIdentity({
+          userId: `guest_${gid}`,
+          workspaceId: `ws_guest_${gid}`,
+          role: "teacher",
+        });
+      }
+    } else {
+      setIdentity(loadDevIdentity());
+    }
     setAuthReady(true);
   }, []);
 
   const setDevIdentity = useCallback((next: DevIdentity) => {
+    if (isGuestModeEnv) return;
     setIdentity(next);
     saveDevIdentity(next);
   }, []);
@@ -108,6 +126,7 @@ export function DevAppAuthProvider({
       authReady,
       isAuthenticated: authReady,
       clerkEnabled: false,
+      guestMode: isGuestModeEnv,
       setDevIdentity,
     }),
     [identity, authReady, setDevIdentity],
